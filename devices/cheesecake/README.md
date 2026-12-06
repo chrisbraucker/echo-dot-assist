@@ -30,6 +30,9 @@ These values identify firmware/runtime metadata and do not verify that Hassmic c
 ## Runtime work still required
 
 `INSTALL=not-ready` remains in effect for the production device profile; the broader v10 diagnostic image now boots from slot A and starts Hassmic automatically, but does not make the production profile ready.
+An offline stage-one runtime candidate now packages the normal `boot.sh`/`main.sh` lifecycle under `/hassmic`, gates the reviewed stock triggers, prepares `/data` state, and uses the Cannoli-guided Enforcing compatibility policy.
+The candidate was built from rooted-stock v5 and pinned in Firebreak, but it has not been written or booted; it lacks an update signing key and supported update/promotion/rollback behavior.
+Its generated Hassmic animation set still cannot be installed into Cheesecake's read-only SquashFS, and the complete feature matrix and runtime permissions remain unaccepted.
 The [2026-11-30 live evaluation](../../../../research/cheesecake-hassmic-v10-live-2026-11-30.md) records its service, Wi-Fi, thermal, web, DisplayD, policy-helper, and OverlayFS results, including successful read-only settings-page requests over USB and local Wi-Fi and a TCP-only Wyoming connection from the LAN.
 The original v10, v10.1, and v10.2 images were readback-verified on `system_a`; v10.2 boots normal slot A with root ADB and global SELinux Enforcing.
 The v10.1 `prepare enforce-hassmic-v101-20261130` run compiled and printed a candidate, then failed because Toybox lacks `sha256sum`; no live policy operation occurred, and the saved post-failure policy and rules match the pre-prepare snapshots.
