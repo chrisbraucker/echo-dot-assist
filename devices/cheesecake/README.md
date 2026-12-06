@@ -116,6 +116,18 @@ A bounded read-only `ledctrl -g` query returns the stock `anim_start_phase2` pat
 The user reports that adaptive ring brightness works, but Hassmic's custom light-ring designs are unavailable because the matching animation set is not installed.
 The current system has stock `.animation_bin` resources and stock layer configuration but no `/system/etc/hassmic-leds.digest` or Hassmic-named animation files; Hassmic's design API refuses to apply designs until the installed digest matches its generated assets.
 The existing `scripts/system/main.sh` installer generates and installs the set, then restarts `ledcontroller`; that path has not been run on this image.
+
+### Stage-one ring and Wi-Fi motion build
+
+The Cheesecake profile now enables Cannoli's `LEDSHIM` build path.
+The pinned 8349 root filesystem has 115 indexed stock animations, and the Cheesecake host generator produces 70 Hassmic animations using 22 kB of files and about 43 kB on the SCP, for 185 total entries under the documented 400-animation limit.
+The Cheesecake and Cannoli `ledcontroller` executables are byte-identical, and five shim-critical dynamic exports in their LED-manager libraries have matching addresses and sizes.
+The active test device supplied its 5.4.86 kernel configuration through `/proc/config.gz`, and the adjusted module-build config is recorded in `kconfig`.
+The active slot-A boot volume, SHA-256 `1f59589f87da96c4406fb60144597359f9621db3d3516071c6e198569c2e086a`, supplied the 33 module-import CRCs recorded in `Module.symvers`.
+The `hassmic_rcpi4m` module builds with Cheesecake's exact import CRCs and the expected `5.4.86-ab0013323246848` vermagic, while the Cheesecake and Cannoli Wi-Fi driver's `.text` sections match byte for byte.
+These are build and static ABI results only; the ring has not been exercised through Hassmic on Cheesecake, and the motion module has not been loaded or runtime-tested.
+Both features remain behind the `INSTALL=not-ready` product gate until the supported install path and normal-boot acceptance checks are complete.
+
 Armed captures correlate one kernel Mute key press/release with one privacy switch event in each direction, while earlier repeated switch reports remain unexplained; amplifier controls and the volume curve remain unset or unverified.
 On 2026-11-30, Hassmic's software mute set through the encrypted ESPHome API lit the ring but not the mute-button LED; the setting was restored to off.
 A root ADB write of `1` to `/sys/bus/platform/drivers/gpio-privacy/gpio-privacy/enable` changed the physical latch from `0` to `1`, changed `com.doppler.buttond`'s `muteState` from `8` to `9`, and the user confirmed that the button LED lit.
