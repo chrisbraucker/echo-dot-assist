@@ -8,6 +8,7 @@ service hassmic_fw /system/bin/sh /hassmic/boot.sh firewall
     class main
     user root
     seclabel u:r:su:s0
+    setenv HASSMIC_SYS /hassmic
     disabled
     oneshot
 
