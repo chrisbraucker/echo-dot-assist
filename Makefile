@@ -867,6 +867,7 @@ unit-audio-lipc:
 	@mkdir -p build
 	cc -O2 -Wall -Wextra -fPIC -shared tests/unit/fake_lipc.c -lpthread -o build/liblipc.so
 	cc -O2 -Wall -Wextra -DNATIVE_AUDIO_LIPC -Isrc/hassmic -Isrc/include tests/unit/playclose_test.c src/hassmic/resample.c src/hassmic/logread.c -Lbuild -llipc -lm -lpthread -ldl -o build/audio_lipc_test && LD_LIBRARY_PATH=$(CURDIR)/build build/audio_lipc_test
+	cc -O2 -Wall -Wextra src/tools/lipc_audio.c -ldl -o build/lipc-audio-host-test && LD_LIBRARY_PATH=$(CURDIR)/build build/lipc-audio-host-test test-lasp-listening-mode
 # the page's band (web/ring.js) against ring_band.c's, pixel for pixel
 unit-band_map:
 	if command -v node >/dev/null; then .venv/bin/python tests/unit/band_map_test.py; elif [ -n "$$CI" ]; then echo "band map: node missing"; exit 1; else echo "band map: node missing, skipped"; fi

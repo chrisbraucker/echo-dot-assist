@@ -87,6 +87,11 @@ void core_run(char *const argv[], char *out, size_t n)
                !strcmp(argv[3], "A2DPSourceConnect") && argv[4]) {
         FakeLipcSetOutputDevice(argv[4][0] == '1' ? "BT##Test" : "SPEAKER##");
         if (n) snprintf(out, n, "Success\n");
+    } else if (argv[0] && !strcmp(argv[0], "/system/bin/lipc-set-prop") && argv[1] &&
+               !strcmp(argv[1], "-i") && argv[2] && !strcmp(argv[2], "com.doppler.lasp") && argv[3] && argv[4]) {
+        if (!strcmp(argv[3], "LASP_CMD_SET_LISTENING_MODE")) FakeLipcSetListeningMode(atoi(argv[4]));
+        else if (!strcmp(argv[3], "LASP_CMD_NOTIFY_ASR_STREAM_STOPPED")) FakeLipcSetListeningMode(0);
+        if (n) snprintf(out, n, "Success\n");
     } else if (n) snprintf(out, n, "%s", core_run_output);
 }
 void core_spawn(char *const argv[])
@@ -123,6 +128,26 @@ static int wait_for_set_started(int count)
     struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
     for (int i = 0; i < 2000; i++) {
         if (FakeLipcSetStarted() >= count) return 1;
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+
+static int wait_for_lasp_set_calls(int count, int timeout_ms)
+{
+    struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
+    for (int i = 0; i < timeout_ms; i++) {
+        if (FakeLipcLaspSetCalls() >= count) return 1;
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+
+static int wait_for_lasp_state(int wanted, int timeout_ms)
+{
+    struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
+    for (int i = 0; i < timeout_ms; i++) {
+        if (FakeLipcGetListeningMode() == wanted) return 1;
         nanosleep(&pause, NULL);
     }
     return 0;
@@ -248,6 +273,40 @@ static void route_tests(void)
           "failed native OutputDevice getter falls back to the stock CLI");
     pthread_mutex_unlock(&spawn_lock);
 }
+
+static void afe_lasp_tests(void)
+{
+    struct timespec start, end;
+    FakeLipcReset(); FakeLipcSetDelayMs(150);
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    afe_listening(1);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    check(elapsed_ms(start, end) < 100, "LASP listening setter does not block the core-lock caller");
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    afe_listening(0);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    check(elapsed_ms(start, end) < 100, "queued LASP transition also returns promptly");
+    check(wait_for_lasp_set_calls(2, 2000) && FakeLipcLaspSetValueAt(0) == 1 &&
+          FakeLipcLaspSetValueAt(1) == 0 && FakeLipcGetListeningMode() == 0,
+          "native LASP listening transitions retain FIFO order");
+
+    FakeLipcReset(); FakeLipcFailSet(1);
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    afe_listening(1);
+    check(wait_for_lasp_state(1, 2000), "failed native LASP setter falls back to the stock command");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 1, "LASP setter fallback completes in its worker before the next task");
+    pthread_mutex_unlock(&spawn_lock);
+
+    FakeLipcReset();
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    afe_listening(1); afe_stream_stopped(); afe_listening(1);
+    check(wait_for_lasp_set_calls(2, 2000) && FakeLipcGetListeningMode() == 1,
+          "stream-stopped wrapper stays ordered between native listening commands");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 1, "stream-stopped uses the existing wrapper on the ordered worker");
+    pthread_mutex_unlock(&spawn_lock);
+}
 #endif
 
 /* ms of a reply written, then closed; returns how long the close took.  cut: that long into the close */
@@ -269,6 +328,7 @@ int main(void)
 #if defined(NATIVE_AUDIO_LIPC)
     volume_tests();
     route_tests();
+    afe_lasp_tests();
 #endif
     long t = reply(2500, PLAY_OUT, -1);
     printf("     a reply of 2.5 s: closed after %ld ms, the speaker silent %ld ms before\n", t, now_ms - silent_at);
