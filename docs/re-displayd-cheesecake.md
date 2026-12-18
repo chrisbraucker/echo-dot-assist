@@ -317,6 +317,118 @@ The user saw `3` briefly and then the clock returned, proving DisplayD's volume 
 The display was turned off, `MainVolume` was restored to 20 with one Volume Down press, all matrix frame files were cleared, and the temporary sender was removed.
 This isolates the current Hassmic button-volume gap to the missing DisplayD notification; it does not establish the OEM event sequence when its `DisplayPower` setting is disabled.
 
+### Companion settings and physical volume with the screen gate off (2026-12-14)
+
+The completed Stage 2 capture used the rooted stock-service diagnostic image with PuffinApp running and attached to existing `aipc_thread` and `aipc_thread_q` workers in PuffinApp and DisplayD.
+During the companion-app adaptive-brightness change, the trace showed PuffinApp sending `com.amazon.puffin.setAdaptiveBrightnessState` and `com.amazon.puffin.setUserBrightness` requests to DisplayD.
+DisplayD then wrote `persist.brightness.cache.manual=80`; restoring adaptive mode wrote `persist.brightness.cache.auto=50`, and the watcher recorded `brightnessSliderChanged 80` and later `brightnessSliderChanged 50`.
+The calls match `UserRequest::SET_ADAPTIVE_BRIGHTNESS_STATE` and `SET_USER_BRIGHTNESS` from `libBrightnessControllerInterface.so`.
+The captured request does not recover the complete serialized field/cause schema, valid state/cause enumerations, acknowledgement contract, or behavior across DisplayD restarts.
+The operator reported a significant brightness change around the adaptive-mode toggle and attributed it to ambient light, so this run does not establish a brightness curve or causal direction.
+
+With the display disabled, one physical Volume Up press changed `MainVolume` to 40 and emitted `SpeakerVolumeSet 40 LOCAL_API`; the focused trace confirms that a DisplayD worker received the event.
+The volume-step animation and earcon ran, the ring indicated the volume change, and the user confirmed that the matrix remained dark.
+This differs from the 2026-11-30 Hassmic debug-image test where Puffin was stopped and no `SpeakerVolumeSet` was observed, so the stock-runtime and Puffin-disabled paths must remain separate observations.
+The capture confirms that DisplayD receives the stock volume event while the screen gate is off, but does not show the matrix waking for that event.
+The follow-up Stage 2 run compared the enabled and disabled screen gates at the same `MainVolume` starting level and confirmed that Puffin's stock event path produces the temporary numeral only when the gate is on.
+
+The companion-app clock-format changes emitted `TimeFormatChanged 12_HOURS` and `TimeFormatChanged 24_HOURS`; DisplayD's event handler logged both values and the user observed the format update immediately.
+
+The raw captures and operator observations are in the [Stage 2 run](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T170215.258651Z/steps.jsonl), including the [adaptive-brightness trace](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T170215.258651Z/adaptive_brightness-1797267770218499872.strace), [display-off volume trace](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T170215.258651Z/display_off_volume-1797272104911934325.strace), [clock-format trace](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T170215.258651Z/clock_format-1797272903756685870.strace), and [watcher log](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T170215.258651Z/watcher-console-3.log).
+
+### Stage 2 display-on comparison and brightness overlay (2026-12-14)
+
+The follow-up Stage 2 run repeated the physical volume check with the display enabled and recorded before/after settings for both gate states.
+The display-off before snapshot had `Alexa.Display.Power=OFF`, Puffin `displayState=0`, `MainVolume=40` from `audio_manager_get_prop`, and the AIPC `SpeakerVolume` property at 44.
+The Volume Up press changed `MainVolume` to 43 and published `SpeakerVolumeSet 43 LOCAL_API`.
+DisplayD received the event, mapped level 43 to display value 5, requested a priority-6 settings session, and transitioned that session to ACTIVE even though the screen gate prevented visible matrix output.
+The user observed ring feedback without a volume numeral while the screen was off.
+The display-on before snapshot had `Alexa.Display.Power=ON`, `displayState=1`, `MainVolume=40`, and the AIPC `SpeakerVolume` property at 40.
+The same Volume Up press again changed `MainVolume` to 43 and followed the same event, validation, and priority-6 session path.
+The user observed the ring indication, the volume numeral, then the clock and a fade-out.
+No screen-state change occurred during either focused button action, so the differing physical result is consistent with the already-set screen gate rather than a different `SpeakerVolumeSet` payload or an extra wake event.
+The identical `MainVolume` baselines and `SpeakerVolumeSet` payloads make this a controlled screen-gate comparison.
+The differing AIPC `SpeakerVolume` snapshot values show that this property should not be used as a substitute for the audio manager's `MainVolume` reading without further validation.
+
+The adaptive-brightness trace also recovered the internal `BrightnessValueDisplayRequester::onBrightnessSliderValueChanged` path.
+After the brightness request, DisplayD requested a priority-7 non-queueable session and logged “Displaying brightness value: 8” for slider value 80; the session completed after about three seconds and the clock resumed.
+During restoration, slider value 50 produced displayed value 5 in session 39 with the same priority and approximate duration.
+Only the 80-to-8 and 50-to-5 pairs were observed, so the general conversion rule is not established.
+
+The Stage 2 watcher recorded `SpeakerVolumeSet` with source `DIRECTIVE` and values 39, 31, and 44 during setup alongside `AlarmVolumeChanged` for those values.
+Those events were outside the focused syscall windows, so the source confirms an observed value for the event field but does not identify the originating caller or prove how DisplayD handled those instances.
+
+The first prompt capture showed the native text path, but it did not demonstrate a symbol: “Thanks” displayed `SURE!`, while “Spell cheesecake” displayed the spelled word.
+
+The follow-up run's evidence is in its [steps](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T184844.106025Z/steps.jsonl), [snapshots](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T184844.106025Z/snapshots.jsonl), [adaptive trace](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T184844.106025Z/adaptive_brightness-1797274195460141763.strace), [display-off volume trace](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T184844.106025Z/display_off_volume-1797274295748656277.strace), [display-on volume trace](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T184844.106025Z/display_on_volume-1797274412731033073.strace), [restoration trace](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T184844.106025Z/restore_display_settings-1797274541349051328.strace), and [watcher log](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T184844.106025Z/watcher-console-1.log).
+
+### Assistant-generated APLT and repeated volume comparison (2026-12-14)
+
+The next Stage 2 run repeated the physical volume comparison at `MainVolume=47` before each Volume Up press; both presses raised the level to 50 and emitted `SpeakerVolumeSet 50 LOCAL_API`.
+Puffin's AIPC `SpeakerVolume` property also read 47 before and 50 after each press, so the mismatch from the preceding capture was not reproduced.
+With the display disabled, the ring indicated the volume change while the matrix stayed dark.
+With the display enabled, the matrix showed 5 for about three seconds, and the ring went dark before the clock returned.
+This corroborates the screen-gate behavior from the previous run without introducing a different volume event path.
+
+The operator prompted the device with “Thanks” twice and observed `SURE!` on the matrix rather than the expected `:)` symbol.
+The operator later tried several additional incantations, none of which produced `:)`; these follow-up attempts were not separately traced.
+The semantic watcher recorded `RenderAPLTDocument` from `com.amazon.puffin` twice, each with a `ThirdPartySdkSpeechlet` presentation token and an APLT `Text` item bound to `${payload.personality.properties.display.text}`.
+The template centers the text, sets `overflow` to `marquee`, advances at 500 ms per character, and specifies an 8-second `idleTimeout`; its datasource text was `SURE!` on both responses.
+The spoken TTS content differed from the display datasource: the captured speechmarks included “Absolutely! … Happy to help. … Hope you had a good Monday!” for one request and “Any time. Literally.” for the other.
+This proves that the acknowledgement's display text is supplied separately from its spoken response, but this request did not demonstrate symbol rendering.
+
+The “Spell cheesecake” interaction also produced a `RenderAPLTDocument` event from `com.amazon.puffin`, with a `Domain:Application:Knowledge` presentation token.
+Its centered `Text` item binds `${payload.text}` and uses marquee overflow; the datasource supplied `CHEESECAKE ` with a trailing space.
+The user observed one marquee pass, confirming the assistant-to-APLT-to-DisplayD text path end to end.
+The spelling document had no explicit `idleTimeout` field in the captured payload, so its cleanup timing remains dependent on native behavior not recovered here.
+No live `ExecuteAPLTCommands` event was observed.
+
+The next guided Display iteration defers further smiley prompts and focuses on short-word spelling, spelling while the display gate is off followed by re-enabling it, and a weather request.
+The runner can start directly at one of these new steps with `--start-at STEP_ID`, avoiding repeated brightness, volume, and clock-format actions.
+The run's [operator results](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T201353.963396Z/steps.jsonl), [snapshots](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T201353.963396Z/snapshots.jsonl), [watcher log](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T201353.963396Z/watcher-console-1.log), [Thanks trace](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T201353.963396Z/display_thanks_symbol-1797279400805880117.strace), and [spelling trace](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T201353.963396Z/display_spell_text-1797279472203487220.strace) preserve the evidence.
+
+### Short spelling, display-off gate, and weather APLT (2026-12-14)
+
+The latest Stage 2 capture added [operator results](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T213805.830344Z/steps.jsonl), [snapshots](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T213805.830344Z/snapshots.jsonl), [action markers](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T213805.830344Z/stage2-markers.jsonl), a [watcher log](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T213805.830344Z/watcher-console-1.log), and three focused [spell](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T213805.830344Z/display_spell_short_text-1797284305125732183.strace), [screen-gate](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T213805.830344Z/display_aplt_screen_gate-1797284352530041482.strace), and [weather](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T213805.830344Z/display_weather_aplt-1797284494898991413.strace) traces.
+The spelling request published `RenderAPLTDocument` with a `Domain:Application:Knowledge` token and `datasources.text` set to `CAT`.
+Its document used a centered `Text` item bound to `${payload.text}` with marquee overflow, and the operator observed `CAT` centered on the display.
+This confirms short text content renders through the same stock APLT event as the prior `CHEESECAKE ` and `SURE!` responses.
+The focused syscall trace recovered the event name and complete JSON payload from `recvmsg` buffers on selected `aipc_thread` workers in both PuffinApp and DisplayD.
+For `RenderAPLTDocument`, these buffers provide direct transport evidence without requiring an AIPC library hook.
+It does not establish that other AIPC operations expose their full payloads through the same syscall buffers.
+
+For the display-off check, the snapshots recorded `Alexa.Display.Power=OFF` and Puffin `displayState=0` before and after the action.
+The watcher recorded `displayStateChanged 0 CLOUD` and a subsequent `RenderAPLTDocument` carrying `CAT`, while the operator reported that the panel stayed dark and showed no spelling text.
+The focused trace also captured the `CAT` APLT event name and JSON payload in the selected PuffinApp and DisplayD workers while the gate was off.
+The display was re-enabled at 21:41:25.931Z, about 128 seconds after the APLT event at 21:39:17.920Z and outside the focused syscall action window.
+Therefore this run confirms that Puffin can publish APLT while the display gate is off and the panel remains dark, but it does not determine whether content is queued for a later wake.
+
+The weather request used the same `RenderAPLTDocument` event with a `ThirdPartySdkSpeechlet` token and a literal APLT `Text` value of `☁️7°C↑7°C↓6°C`.
+The item was left aligned, used marquee overflow at 500 ms per character, declared `idleTimeout: 30000`, and had `datasources: null`.
+The focused syscall trace recovered the complete Unicode weather document from `recvmsg` buffers on selected PuffinApp and DisplayD workers.
+The operator saw a cloud, 7°C, a second 3×3 box, then 6°C while the device spoke the forecast.
+The watcher speechmarks described current conditions at 7 °C and a low of 6 °C, while the payload also contains upward and downward arrow glyphs around the temperatures.
+The exact appearance or meaning of the second 3×3 box is not established by this capture.
+This confirms cloud/weather text and symbol content travels through the existing APLT render event, but does not identify the forecast data source or establish general arbitrary-pattern support.
+
+No new DisplayD operation was discovered, and the watcher recorded no `ExecuteAPLTCommands` event.
+The document-level idle timeouts are known for this weather response and the prior `Thanks` response, but actual visible lifetime and cleanup were not timed in this run.
+The next planned gate test was to re-enable the panel immediately after the APLT event while the focused trace remained active; the follow-up below records that result.
+
+### APLT content across repeated display-gate toggles (2026-12-14)
+
+The follow-up [operator results](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T222750.341045Z/steps.jsonl), [snapshots](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T222750.341045Z/snapshots.jsonl), [watcher log](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T222750.341045Z/watcher-console-1.log), [action markers](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T222750.341045Z/stage2-markers.jsonl), and [focused syscall trace](../../../research/capability-evaluations/stage2/guided-cheesecake-20261214T222750.341045Z/display_aplt_screen_gate-1797287294544614564.strace) close the immediate screen-gate question.
+The before snapshot recorded `Alexa.Display.Power=OFF` and Puffin `displayState=0`.
+The watcher recorded one AIPC `RenderAPLTDocument` for `CAT`, with a corresponding LIPC record, followed by `displayStateChanged` values `1`, `0`, and `1`.
+The selected DisplayD `aipc_thread` received the CAT payload before those gate transitions, while power was off.
+The operator reported that CAT appeared each time the app enabled the display, and no second APLT render event occurred between toggles.
+This establishes that the existing content remains visible across rapid gate changes for at least about 4.6 seconds after the render event.
+The behavior is consistent with the power gate hiding and revealing the current DisplayD content, but this capture cannot distinguish an active display session from retained framebuffer contents.
+
+The action began with the display disabled and ended with it enabled.
+The final restoration step was skipped with the note “already at original values,” but its after snapshot still recorded `Alexa.Display.Power=ON` while the session baseline was `OFF`.
+The snapshot evidence therefore does not confirm restoration of the original display-power setting.
+
 The temporary sender was a byte-patched copy of the stock `aipc-send-event` with its publisher literal changed to `com.amazon.puffin`.
 It was run from root ADB only while `puffin` and `PuffinApp` were stopped, then removed from the device after each test.
 The stock sender's default identity is `com.util.aipcSendEvent`, and DisplayD receipt from that identity has not been established.
@@ -327,7 +439,7 @@ Its root-side `main.sh` applies the staged time to the system clock/RTC and sets
 The current one-off diagnostic launch had no running root `main.sh` worker, so the HA-derived values remained staged rather than being applied.
 The Cheesecake device profile does not override the Makefile's `SCREEN=src/hassmic/screen_none.c` default, so the current build's `screen_tz()` is a no-op and `screen_clock()` returns `-1`.
 That no-screen backend confirms Hassmic has no Cheesecake display integration yet; the native clock still should be driven through DisplayD's readiness path rather than adding a matrix renderer.
-The helper is [scripts/display-clock.sh](../scripts/display-clock.sh), with its device-side runner at [scripts/device/display-clock.sh](../scripts/device/display-clock.sh) and literal-rebinding builder at [tools/rebind-aipc-sender.py](../tools/rebind-aipc-sender.py).
+The one-off host and device helpers, including the literal-rebinding builder, are archived under the workspace's `research/cheesecake-tools/display/` directory.
 Its `status` action reports system properties and staged Home Assistant clock/timezone separately, while `preview` validates freshness and prints the planned changes without sending events.
 The `apply`, `apply12`, and `apply24` actions require a staged authenticated HA sample no more than 600 seconds old, set the system clock/RTC and `persist.sys.timezone`, then send the DisplayD readiness events.
 The helper does this directly because the current one-off image has no root `main.sh` clock worker; it sets `hassmic.clock.synced` after the clock update.
@@ -341,7 +453,8 @@ DisplayD accepted both readiness notifications and activated its native time ses
 `libBrightnessControllerInterface.so` exports `UserRequest::SET_USER_BRIGHTNESS` and `SET_ADAPTIVE_BRIGHTNESS_STATE`; its strings include `setUserBrightness` and `setAdaptiveBrightnessState`.
 The displayd handler logs describe two integer payload fields: value/state followed by cause.
 The exact serialized envelope, valid cause enumeration, response handling, and complete request registration remain unverified.
-The APL-T path appears promising for stock text/scroll rendering, but accepted document content, independent sender registration, token invalidation, visible output after focus release, and application-level acknowledgement have not been recovered or exercised.
+Stock `RenderAPLTDocument` content acceptance is now demonstrated for short text, long spelling text, acknowledgement text, and cloud/weather text with symbols.
+Independent sender registration, token invalidation, visible output after focus release, and application-level acknowledgement have not been recovered or exercised.
 No generic raw-frame IPC call was established.
 Do not turn these strings into example write commands without first recovering the complete contract.
 

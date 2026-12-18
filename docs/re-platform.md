@@ -388,6 +388,16 @@ logcat -d | grep -iE "otad|update_engine" | tail -40
 
 ### Open questions
 
-- Update host names (not present as plain strings in `otad`; they come from the Arcus/remote config). Capture with
-  `tcpdump`/DNS log on the router while `otad` is running.
+- **Cheesecake 8349 static trace:** `otad` contains `getClientConfig` and `com.amazon.softwareupdate.service`; its OTA dependency chain reaches
+  `libace_ota_downloader.so` and `libnative_dev_ota.so`, which contains
+  `https://softwareupdates.amazon.com/software/inventory/companionBatch`. This is a confirmed companion-inventory endpoint, not the OS-payload host list.
+- `libArcusCppClient.so` and `libace_arcus_client_api.so` contain `arcus-uswest.amazon.com` and `authn.arcus-uswest.amazon.com`, as well as remote-configuration query symbols;
+  runtime `ACE_CONN_MGR` logs also show `arcus-uswest.amazon.com`. This is the strongest remote-configuration candidate, but direct attribution to `otad` and its request path are unproven.
+- Of the user-supplied hosts, `updates.amazon.com` was not found as a separate literal (the string matched only within `softwareupdates.amazon.com`), and no exact rootfs literal was found for
+  `amzdigital-a.akamaihd.net` or `a2ds1q2tpdj48u.us-east-1.prod.service.minerva.devices.a2z.com`.
+- `d3p8zr0ffa9t17.cloudfront.net/HTTPConnTest.txt` is used by connectivity checks, and the image contains `web.diagnostic.networking.aws.dev` checks;
+  the exact `cloudfront.web.us-east-1.prod.diagnostic.networking.aws.dev` hostname was not found. Do not block these connectivity-validation endpoints during an OOBE internet test.
+- These findings do not yield a safe, complete router blocklist: the OS-payload host may be supplied dynamically, and blocking Arcus without observing its service-specific requests could disrupt other device features.
+- Capture router DNS/firewall logs while `otad` is active to identify dynamic payload hosts, but do not treat a block on
+  `softwareupdates.amazon.com` alone as complete OTA protection.
 - Does stopping `ace_otad` upset `neo-service-coordinator` or `ace_eventmgr`? **UNVERIFIED**
