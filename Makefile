@@ -264,6 +264,11 @@ $(OUT)/runas: src/tools/runas.c
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) $< -o $@ -pie -fuse-ld=lld
 
+# Native, allowlisted Cheesecake audio-property probe for focused LIPC experiments.
+$(OUT)/lipc-audio: src/tools/lipc_audio.c
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) -ldl
+
 # The 802.15.4 radio (device.mk THREAD := 1, the Echo 4; docs/re-thread.md): rcpbridge serves Amazon's RCP on a unix
 # socket for a remote host (root runs it, main.sh radio_watch), otbr-agent is our own Thread border router, upstream's
 # ot-br-posix built by scripts/otbr-build.sh from pinned sources (cmake and ninja on the PC; nothing of Amazon's)
