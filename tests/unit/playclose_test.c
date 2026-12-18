@@ -5,8 +5,13 @@
  * message waits for the queue alone, and a wake word, the button or a "stop" meanwhile (core_tts_flushing) ends either
  * wait at once and drops what is left. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(NATIVE_AUDIO_LIPC)
+#include <pthread.h>
+#include "fake_lipc.h"
+#endif
 
 static int t_usleep(unsigned us);
 #define usleep t_usleep
@@ -23,6 +28,14 @@ static void check(int ok, const char *what) { printf("%s %s\n", ok ? "ok  " : "F
 static long now_ms, pickup, cut_at, silent_at, closed_at;
 static int stuck, queued, flushed, closed, drained;
 static char block[50 * BPMS];
+#if defined(NATIVE_AUDIO_LIPC)
+static char core_run_output[64];
+static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
+static int spawn_count;
+static char spawn_args[4][128];
+static int stock_set_started, stock_set_delay_ms;
+static char stock_set_args[3][128];
+#endif
 
 /* one millisecond of the mixer's */
 static void tick(void)
@@ -55,9 +68,142 @@ int MixerReleaseBufRec(MixerHandle h) { (void)h; return 0; }
 unsigned MixerGetRate(MixerHandle h) { (void)h; return 0; }
 unsigned MixerGetNumCh(MixerHandle h) { (void)h; return 0; }
 unsigned MixerGetSampleSizeBits(MixerHandle h) { (void)h; return 0; }
+#if defined(NATIVE_AUDIO_LIPC)
+void core_run(char *const argv[], char *out, size_t n)
+{
+    if (argv[0] && !strcmp(argv[0], "/system/bin/audio_manager_set_prop")) {
+        struct timespec delay;
+        int ms;
+        pthread_mutex_lock(&spawn_lock);
+        for (int i = 0; i < 3; i++) snprintf(stock_set_args[i], sizeof stock_set_args[i], "%s", argv[i] ? argv[i] : "");
+        stock_set_started++; ms = stock_set_delay_ms;
+        pthread_mutex_unlock(&spawn_lock);
+        delay.tv_sec = ms / 1000; delay.tv_nsec = (long)(ms % 1000) * 1000000L;
+        if (ms) nanosleep(&delay, NULL);
+        FakeLipcSetValue(argv[1], atoi(argv[2]));
+    } else if (n) snprintf(out, n, "%s", core_run_output);
+}
+void core_spawn(char *const argv[])
+{
+    pthread_mutex_lock(&spawn_lock);
+    for (int i = 0; i < 4; i++) snprintf(spawn_args[i], sizeof spawn_args[i], "%s", argv[i] ? argv[i] : "");
+    spawn_count++;
+    pthread_mutex_unlock(&spawn_lock);
+}
+#else
 void core_run(char *const argv[], char *out, size_t n) { (void)argv; if (n) out[0] = 0; }
 void core_spawn(char *const argv[]) { (void)argv; }
+#endif
 const struct board board;
+
+#if defined(NATIVE_AUDIO_LIPC)
+static long elapsed_ms(struct timespec start, struct timespec end)
+{
+    return (end.tv_sec - start.tv_sec) * 1000 + (end.tv_nsec - start.tv_nsec) / 1000000;
+}
+
+static int wait_for_value(const char *property, int wanted)
+{
+    struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
+    for (int i = 0; i < 2000; i++) {
+        if (FakeLipcGetValue(property) == wanted) return 1;
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+
+static int wait_for_set_started(int count)
+{
+    struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
+    for (int i = 0; i < 2000; i++) {
+        if (FakeLipcSetStarted() >= count) return 1;
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+
+static int wait_for_stock_set(int count)
+{
+    struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
+    for (int i = 0; i < 2000; i++) {
+        int current;
+        pthread_mutex_lock(&spawn_lock); current = stock_set_started; pthread_mutex_unlock(&spawn_lock);
+        if (current >= count) return 1;
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+
+static int wait_for_values(const char *a, int av, const char *b, int bv, int timeout_ms)
+{
+    struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
+    for (int i = 0; i < timeout_ms; i++) {
+        if (FakeLipcGetValue(a) == av && FakeLipcGetValue(b) == bv) return 1;
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+
+static void *volume_producer(void *unused)
+{
+    (void)unused;
+    struct timespec pause = { .tv_sec = 0, .tv_nsec = 2000000L };
+    for (int i = 0; i < 500; i++) { vol_write(VOL_MAIN, i % 100); nanosleep(&pause, NULL); }
+    return NULL;
+}
+
+static void volume_tests(void)
+{
+    struct timespec start, end;
+    int before;
+    FakeLipcReset();
+    check(vol_read(VOL_MAIN, 7) == 20, "native volume getter reads MainVolume");
+    FakeLipcSetValue("MainVolume", 101);
+    snprintf(core_run_output, sizeof core_run_output, "73\n");
+    check(vol_read(VOL_MAIN, 7) == 73, "invalid native value falls back to the stock wrapper");
+    FakeLipcFailGet(1);
+    check(vol_read(VOL_MAIN, 7) == 73, "native getter errors fall back to the stock wrapper");
+
+    FakeLipcReset(); FakeLipcSetDelayMs(250);
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    vol_write(VOL_MAIN, 30);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    check(elapsed_ms(start, end) < 100, "native setter returns without waiting for LIPC");
+    check(wait_for_set_started(1), "native setter worker starts the first write");
+    vol_write(VOL_MAIN, 31); vol_write(VOL_MAIN, 32);
+    check(wait_for_value("MainVolume", 32), "queued writes preserve the latest requested volume");
+
+    FakeLipcReset(); FakeLipcSetDelayMs(40);
+    vol_write(VOL_MAIN, 10);
+    check(wait_for_set_started(1), "second test starts a new native write");
+    vol_write(VOL_TTS, 33); vol_write(VOL_MUTE, 1);
+    pthread_t producer;
+    int producer_rc = pthread_create(&producer, NULL, volume_producer, NULL);
+    check(!producer_rc, "continuous MainVolume writer starts");
+    if (!producer_rc) {
+        check(wait_for_values("TTSVolume", 33, "Mute", 1, 500), "round-robin queue serves TTS and Mute during continuous volume writes");
+        pthread_join(producer, NULL);
+        check(wait_for_value("MainVolume", 99), "continuous writer's final volume is retained");
+    }
+
+    FakeLipcReset(); FakeLipcFailSet(1);
+    pthread_mutex_lock(&spawn_lock); before = stock_set_started; stock_set_delay_ms = 250; pthread_mutex_unlock(&spawn_lock);
+    vol_write(VOL_MAIN, 30);
+    check(wait_for_stock_set(before + 1), "failed native setter uses a synchronous wrapper fallback in the worker");
+    vol_write(VOL_MAIN, 31);
+    check(wait_for_value("MainVolume", 31), "newer LIPC write follows and wins over a delayed wrapper fallback");
+
+    FakeLipcFailSet(1);
+    pthread_mutex_lock(&spawn_lock); before = stock_set_started; stock_set_delay_ms = 0; pthread_mutex_unlock(&spawn_lock);
+    vol_write(VOL_TTS, 44);
+    check(wait_for_stock_set(before + 1), "failed native TTS setter falls back to the stock wrapper");
+    pthread_mutex_lock(&spawn_lock);
+    check(!strcmp(stock_set_args[0], "/system/bin/audio_manager_set_prop") &&
+          !strcmp(stock_set_args[1], "TTSVolume") && !strcmp(stock_set_args[2], "44"),
+          "setter fallback preserves property and value");
+    pthread_mutex_unlock(&spawn_lock);
+}
+#endif
 
 /* ms of a reply written, then closed; returns how long the close took.  cut: that long into the close */
 static long reply(int ms, enum play_end how, long cut)
@@ -75,6 +221,9 @@ static long reply(int ms, enum play_end how, long cut)
 
 int main(void)
 {
+#if defined(NATIVE_AUDIO_LIPC)
+    volume_tests();
+#endif
     long t = reply(2500, PLAY_OUT, -1);
     printf("     a reply of 2.5 s: closed after %ld ms, the speaker silent %ld ms before\n", t, now_ms - silent_at);
     check(!queued && silent_at && now_ms >= silent_at, "a reply's end: the speaker is silent before the close returns");

@@ -104,7 +104,8 @@ int  audio_sco_native(void);
 /* Volume, 0..100.  VOL_MAIN: music, sounds and calls (what the keys move); VOL_TTS: the assistant's replies; VOL_MUTE:
  * a global mute the backend keeps (1 = set; nothing of ours sets it, main.c clears it).  vol_read gives fallback when
  * the backend cannot tell.  The Dots: the mixer's MainVolume, TTSVolume and Mute (audio_manager_*_prop, kept by the
- * mixer across reboots); Android: a gain on each player, kept in state/volume; the PC: in memory. */
+ * mixer across reboots); Cheesecake uses liblipc for these with the stock wrapper as fallback.  Android: a gain on each
+ * player, kept in state/volume; the PC: in memory. */
 enum vol { VOL_MAIN, VOL_TTS, VOL_MUTE };
 int  vol_read(enum vol which, int fallback);
 void vol_write(enum vol which, int v);

@@ -10,6 +10,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(NATIVE_AUDIO_LIPC)
+#include <dlfcn.h>
+#include <pthread.h>
+#endif
 #include "mixer_api.h"
 #include "mixsteer.h"
 
@@ -285,12 +289,119 @@ void play_earcon_while(const short *pcm, size_t samples, unsigned rate, int (*go
     fprintf(stderr, "earcon: giving up\n");
 }
 
-/* Volumes: the mixer's own per stream type, set and read through the stock tools (it keeps them across reboots) */
+/* Mixer volume properties persist across boots; Cheesecake uses LIPC directly with the stock tool as fallback. */
 static const char *const vol_props[] = { "MainVolume", "TTSVolume", "Mute" };
+
+#if defined(NATIVE_AUDIO_LIPC)
+static const char *const vol_service = "com.doppler.audiod";
+static void *vol_lipc_lib;
+static void *(*vol_lipc_open)(void);
+static void (*vol_lipc_close)(void *);
+static int (*vol_lipc_get)(void *, const char *, const char *, int *);
+static int (*vol_lipc_set)(void *, const char *, const char *, int);
+static pthread_once_t vol_lipc_once = PTHREAD_ONCE_INIT;
+static atomic_flag vol_lipc_warned = ATOMIC_FLAG_INIT;
+
+static void vol_lipc_load(void)
+{
+    vol_lipc_lib = dlopen("liblipc.so", RTLD_NOW);
+    if (!vol_lipc_lib) return;
+    *(void **)&vol_lipc_open = dlsym(vol_lipc_lib, "LipcOpenNoName");
+    *(void **)&vol_lipc_close = dlsym(vol_lipc_lib, "LipcClose");
+    *(void **)&vol_lipc_get = dlsym(vol_lipc_lib, "LipcGetIntProperty");
+    *(void **)&vol_lipc_set = dlsym(vol_lipc_lib, "LipcSetIntProperty");
+}
+
+static int vol_lipc_ready(void)
+{
+    pthread_once(&vol_lipc_once, vol_lipc_load);
+    return vol_lipc_open && vol_lipc_close && vol_lipc_get && vol_lipc_set;
+}
+
+static void vol_lipc_warn(const char *operation, int status)
+{
+    if (!atomic_flag_test_and_set(&vol_lipc_warned))
+        fprintf(stderr, "audio: native LIPC %s failed (%d); using the stock audio-manager wrapper\n", operation, status);
+}
+
+static int vol_lipc_call(enum vol which, int write, int *value)
+{
+    void *client;
+    int status;
+    if (!vol_lipc_ready()) return -1;
+    client = vol_lipc_open();
+    if (!client) return -1;
+    status = write ? vol_lipc_set(client, vol_service, vol_props[which], *value)
+                   : vol_lipc_get(client, vol_service, vol_props[which], value);
+    vol_lipc_close(client);
+    return status;
+}
+
+static pthread_mutex_t vol_queue_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t vol_queue_cv = PTHREAD_COND_INITIALIZER;
+static pthread_once_t vol_worker_once = PTHREAD_ONCE_INIT;
+static int vol_worker_ready;
+static int vol_queued[3];
+static int vol_queue_value[3];
+static enum vol vol_queue_next;
+
+static void vol_write_stock(enum vol which, int value, int wait)
+{
+    char val[8];
+    snprintf(val, sizeof val, "%d", value);
+    char *argv[] = { "/system/bin/audio_manager_set_prop", (char *)vol_props[which], val, NULL };
+    if (wait) { char out[4096]; core_run(argv, out, sizeof out); } /* shortcut: 8349 output is short; enlarge if future setters near 4095 bytes */
+    else core_spawn(argv);
+}
+
+static void *vol_write_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        enum vol which = vol_queue_next;
+        int value, status, step;
+        pthread_mutex_lock(&vol_queue_mu);
+        while (!vol_queued[VOL_MAIN] && !vol_queued[VOL_TTS] && !vol_queued[VOL_MUTE])
+            pthread_cond_wait(&vol_queue_cv, &vol_queue_mu);
+        for (step = 0; step < 3; step++) {
+            which = (enum vol)((vol_queue_next + step) % 3);
+            if (vol_queued[which]) break;
+        }
+        value = vol_queue_value[which];
+        vol_queued[which] = 0;
+        vol_queue_next = (enum vol)((which + 1) % 3);
+        pthread_mutex_unlock(&vol_queue_mu);
+        status = vol_lipc_call(which, 1, &value);
+        if (status != 0) {
+            vol_lipc_warn("setter", status);
+            vol_write_stock(which, value, 1);
+        }
+    }
+    return NULL;
+}
+
+static void vol_write_worker_start(void)
+{
+    pthread_t thread;
+    if (!pthread_create(&thread, NULL, vol_write_worker, NULL)) {
+        pthread_detach(thread);
+        vol_worker_ready = 1;
+    }
+}
+#endif
 
 int vol_read(enum vol which, int fallback)
 {
     char out[1024], *line, *save; int v = fallback, x;
+#if defined(NATIVE_AUDIO_LIPC)
+    int native_value, status;
+    if (which >= VOL_MAIN && which <= VOL_MUTE) {
+        status = vol_lipc_call(which, 0, &native_value);
+        if (status == 0 && native_value >= 0 && native_value <= (which == VOL_MUTE ? 1 : 100))
+            return native_value;
+        vol_lipc_warn("getter", status == 0 ? -2 : status);
+    }
+#endif
     char *argv[] = { "/system/bin/audio_manager_get_prop", (char *)vol_props[which], NULL };
     core_run(argv, out, sizeof out);
     for (line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
@@ -300,10 +411,27 @@ int vol_read(enum vol which, int fallback)
 
 void vol_write(enum vol which, int v)
 {
+#if defined(NATIVE_AUDIO_LIPC)
+    if (which < VOL_MAIN || which > VOL_MUTE) return;
+    if (vol_lipc_ready()) {
+        pthread_once(&vol_worker_once, vol_write_worker_start);
+        if (vol_worker_ready) {
+            pthread_mutex_lock(&vol_queue_mu);
+            vol_queue_value[which] = v;
+            vol_queued[which] = 1;
+            pthread_cond_signal(&vol_queue_cv);
+            pthread_mutex_unlock(&vol_queue_mu);
+            return;
+        }
+        vol_lipc_warn("worker start", -1);
+    }
+    vol_write_stock(which, v, 0);
+#else
     char val[8];
     snprintf(val, sizeof val, "%d", v);
     char *argv[] = { "/system/bin/audio_manager_set_prop", (char *)vol_props[which], val, NULL };
     core_spawn(argv);
+#endif
 }
 
 /* The front end: LIPC properties of com.doppler.lasp, through the stock tools (FINDINGS.md "Listening mode") */

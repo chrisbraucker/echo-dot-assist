@@ -142,7 +142,7 @@ WIFI_ROAMING := $(if $(shell sed -n 's/^WIFI_SERVICE=\([a-z]\)/\1/p' devices/$(D
 DEFS    := -DVERSION='"$(VERSION)"' -DBUILD='"$(BUILD)"' -DBUILD_TIME='"$(BUILD_TIME)"' -DREPO='"$(UPDATE_REPO)"' \
            -DPLUGIN_INDEX='"$(PLUGIN_INDEX)"' -DPLUGINS_PUB='"$(PLUGINS_PUB_HEX)"' -DPLUGINS_PUB2='"$(PLUGINS_PUB2_HEX)"' -DPLUGINS_LEAST_INDEX=$(PLUGINS_LEAST_INDEX)LL \
            -DPLUGINS_LEAST_REVOKED=$(PLUGINS_LEAST_REVOKED)LL -DBUILD_EPOCH=$(BUILD_EPOCH)LL $(if $(RELEASE),-DRELEASE) \
-           -DINSTALL_METHOD='"$(INSTALL_METHOD)"' -DWIFI_ROAMING=$(WIFI_ROAMING)
+           -DINSTALL_METHOD='"$(INSTALL_METHOD)"' -DWIFI_ROAMING=$(WIFI_ROAMING) $(if $(NATIVE_AUDIO_LIPC),-DNATIVE_AUDIO_LIPC)
 # sdk/: the plugins' wire format (plugmsg.h), the same file their client library has
 CFLAGS  := -O2 -Wall -Wextra -fPIE -Isrc/include -Isdk $(DEFS)
 LDFLAGS := -pie -fuse-ld=lld -Wl,--allow-shlib-undefined -Wl,--unresolved-symbols=ignore-in-shared-libs
@@ -266,6 +266,11 @@ $(OUT)/runas: src/tools/runas.c
 
 # Native, allowlisted Cheesecake audio-property probe for focused LIPC experiments.
 $(OUT)/lipc-audio: src/tools/lipc_audio.c
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) -ldl
+
+# Read-only native LIPC, evdev, and gpio-privacy capture for Cheesecake button experiments.
+$(OUT)/cheesecake-button-watch: src/tools/cheesecake_button_watch.c
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) -ldl
 
@@ -857,6 +862,11 @@ unit-mixsteer:
 unit-playclose:
 	@mkdir -p build
 	cc -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/hassmic -Isrc/include tests/unit/playclose_test.c src/hassmic/resample.c src/hassmic/logread.c -lm -lpthread -o build/playclose_test && build/playclose_test
+# Cheesecake audio's in-process LIPC property calls and nonblocking, coalescing writer queue.
+unit-audio-lipc:
+	@mkdir -p build
+	cc -O2 -Wall -Wextra -fPIC -shared tests/unit/fake_lipc.c -lpthread -o build/liblipc.so
+	cc -O2 -Wall -Wextra -DNATIVE_AUDIO_LIPC -Isrc/hassmic -Isrc/include tests/unit/playclose_test.c src/hassmic/resample.c src/hassmic/logread.c -Lbuild -llipc -lm -lpthread -ldl -o build/audio_lipc_test && LD_LIBRARY_PATH=$(CURDIR)/build build/audio_lipc_test
 # the page's band (web/ring.js) against ring_band.c's, pixel for pixel
 unit-band_map:
 	if command -v node >/dev/null; then .venv/bin/python tests/unit/band_map_test.py; elif [ -n "$$CI" ]; then echo "band map: node missing"; exit 1; else echo "band map: node missing, skipped"; fi

@@ -5,8 +5,9 @@
 #include <string.h>
 
 static const char *const service = "com.doppler.audiod";
-static const struct { const char *name; int max; } properties[] = {
-    { "MainVolume", 100 }, { "TTSVolume", 100 }, { "Mute", 1 },
+static const struct { const char *name; int max; int writable; } properties[] = {
+    { "MainVolume", 100, 1 }, { "TTSVolume", 100, 1 }, { "Mute", 1, 1 },
+    { "AllowMic", 1, 0 }, { "SilenceMic", 1, 0 },
 };
 
 static int property_index(const char *name)
@@ -38,12 +39,16 @@ int main(int argc, char **argv)
 
     if ((argc != 3 || strcmp(argv[1], "get")) &&
         (argc != 4 || strcmp(argv[1], "set"))) {
-        fprintf(stderr, "usage: lipc-audio get {MainVolume|TTSVolume|Mute} | set {MainVolume|TTSVolume|Mute} VALUE\n");
+        fprintf(stderr, "usage: lipc-audio get {MainVolume|TTSVolume|Mute|AllowMic|SilenceMic} | set {MainVolume|TTSVolume|Mute} VALUE\n");
         return 2;
     }
     index = property_index(argv[2]);
     if (index < 0) {
         fprintf(stderr, "lipc-audio: unsupported property %s\n", argv[2]);
+        return 2;
+    }
+    if (!strcmp(argv[1], "set") && !properties[index].writable) {
+        fprintf(stderr, "lipc-audio: %s is read-only in this diagnostic\n", argv[2]);
         return 2;
     }
     if (!strcmp(argv[1], "set") && parse_value(argv[3], properties[index].max, &value)) {
