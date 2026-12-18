@@ -3,10 +3,14 @@
 
 void FakeLipcReset(void);
 void FakeLipcSetValue(const char *property, int value);
+void FakeLipcSetOutputDevice(const char *value);
 void FakeLipcFailGet(int fail);
+void FakeLipcFailStringGet(int fail);
 void FakeLipcFailSet(int fail);
 void FakeLipcSetDelayMs(unsigned delay_ms);
 int FakeLipcGetValue(const char *property);
+int FakeLipcStringGetCalls(void);
+const char *FakeLipcGetOutputDevice(void);
 int FakeLipcSetStarted(void);
 
 #endif

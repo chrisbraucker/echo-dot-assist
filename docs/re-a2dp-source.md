@@ -86,3 +86,18 @@ The Echo Show 5 has the same HAL protocol (its own build of `audio.a2dp.default.
 mixer; the route there is AudioPolicy's device connection state (`media.audio_policy` transactions 1 and 2, see
 `docs/re-checkers.md` "Bluetooth speaker"). btout.c's sockets and encoder are shared; the backends (`audio.h`
 `audio_a2dp_*`) hold the route. No AIPC there.
+
+## Cheesecake 8349 LIPC getter
+
+The locally retained Cheesecake 8349 `system/lib/liblipc.so` exports `LipcGetStringProperty`, `LipcSetStringProperty`,
+and `LipcFreeString`.
+ARM disassembly confirms the getter's fourth argument is `char **`, and its returned allocation must be released with
+`LipcFreeString`.
+`LipcGetStringProperty(handle, "com.doppler.audiod", "OutputDevice", &value)` returned `SPEAKER##` in the root-shell
+diagnostic image under an enforcing Hassmic SELinux context, matching `lipc-get-prop` exactly.
+Hassmic now uses this getter for Cheesecake route polling and startup route recovery, with the stock CLI getter as a
+fallback.
+The `A2DPSourceConnect` setter remains on the stock CLI until a connected Bluetooth sink can validate the actual route
+transition through the direct string setter.
+Do not treat `0:000000000000` as a no-op: even a redundant disconnect enters the Mixer route handler and may perform
+Bluetooth AIPC name lookup.

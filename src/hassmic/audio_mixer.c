@@ -299,8 +299,11 @@ static void *(*vol_lipc_open)(void);
 static void (*vol_lipc_close)(void *);
 static int (*vol_lipc_get)(void *, const char *, const char *, int *);
 static int (*vol_lipc_set)(void *, const char *, const char *, int);
+static int (*vol_lipc_get_string)(void *, const char *, const char *, char **);
+static void (*vol_lipc_free_string)(char *);
 static pthread_once_t vol_lipc_once = PTHREAD_ONCE_INIT;
 static atomic_flag vol_lipc_warned = ATOMIC_FLAG_INIT;
+static atomic_flag route_lipc_warned = ATOMIC_FLAG_INIT;
 
 static void vol_lipc_load(void)
 {
@@ -310,6 +313,8 @@ static void vol_lipc_load(void)
     *(void **)&vol_lipc_close = dlsym(vol_lipc_lib, "LipcClose");
     *(void **)&vol_lipc_get = dlsym(vol_lipc_lib, "LipcGetIntProperty");
     *(void **)&vol_lipc_set = dlsym(vol_lipc_lib, "LipcSetIntProperty");
+    *(void **)&vol_lipc_get_string = dlsym(vol_lipc_lib, "LipcGetStringProperty");
+    *(void **)&vol_lipc_free_string = dlsym(vol_lipc_lib, "LipcFreeString");
 }
 
 static int vol_lipc_ready(void)
@@ -324,6 +329,12 @@ static void vol_lipc_warn(const char *operation, int status)
         fprintf(stderr, "audio: native LIPC %s failed (%d); using the stock audio-manager wrapper\n", operation, status);
 }
 
+static void route_lipc_warn(int status)
+{
+    if (!atomic_flag_test_and_set(&route_lipc_warned))
+        fprintf(stderr, "audio: native LIPC OutputDevice getter failed (%d); using the stock lipc CLI\n", status);
+}
+
 static int vol_lipc_call(enum vol which, int write, int *value)
 {
     void *client;
@@ -333,6 +344,24 @@ static int vol_lipc_call(enum vol which, int write, int *value)
     if (!client) return -1;
     status = write ? vol_lipc_set(client, vol_service, vol_props[which], *value)
                    : vol_lipc_get(client, vol_service, vol_props[which], value);
+    vol_lipc_close(client);
+    return status;
+}
+
+static int output_device_lipc(char *out, size_t size)
+{
+    void *client;
+    char *value = NULL;
+    int status;
+    if (!size) return -1;
+    pthread_once(&vol_lipc_once, vol_lipc_load);
+    if (!vol_lipc_open || !vol_lipc_close || !vol_lipc_get_string || !vol_lipc_free_string) return -1;
+    client = vol_lipc_open();
+    if (!client) return -1;
+    status = vol_lipc_get_string(client, vol_service, "OutputDevice", &value);
+    if (!status && value) snprintf(out, size, "%s", value);
+    else if (!status) status = -1;
+    if (value) vol_lipc_free_string(value);
     vol_lipc_close(client);
     return status;
 }
@@ -478,23 +507,35 @@ void afe_eq_set(const char *json)
  * stock.  On every change the mixer asks btmanagerd's AIPC service for the speaker's name (btout.c answers). */
 static long long mono_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
 
+static void output_device_read(char *out, size_t size)
+{
+    if (!size) return;
+    out[0] = 0;
+#if defined(NATIVE_AUDIO_LIPC)
+    int status = output_device_lipc(out, size);
+    if (!status) return;
+    route_lipc_warn(status);
+#endif
+    char *get[] = { "/system/bin/lipc-get-prop", "-s", "com.doppler.audiod", "OutputDevice", NULL };
+    core_run(get, out, size);
+    out[strcspn(out, "\r\n")] = 0;
+}
+
 int audio_a2dp_route(int on, uint64_t addr, const char *name)
 {
-    char v[16], out[64];
+    char v[16], out[64] = "";
     (void)name;
     snprintf(v, sizeof v, "%d:%012llx", on, (unsigned long long)addr);     /* exactly 12 digits: the mixer copies 6 bytes */
     char *set[] = { "/system/bin/lipc-set-prop", "-s", "com.doppler.audiod", "A2DPSourceConnect", v, NULL };
-    char *get[] = { "/system/bin/lipc-get-prop", "-s", "com.doppler.audiod", "OutputDevice", NULL };
     long long t = mono_us();
     core_run(set, out, sizeof out);
     /* the mixer's playback thread switches a moment later.  Asked once at least (the line below logs its answer), then
      * until 5 s from the start of the set: a lipc that hangs takes core_run's 20 s each time */
     for (int i = 0; i < 20 && (i == 0 || mono_us() - t < 5000000); i++) {
-        core_run(get, out, sizeof out);
+        output_device_read(out, sizeof out);
         if (!strncmp(out, on ? "BT##" : "SPEAKER##", on ? 4 : 9)) break;
         usleep(100000);
     }
-    out[strcspn(out, "\r\n")] = 0;
     fprintf(stderr, "btout: mixer output %s (%s, %lld ms)\n", on ? "to the speaker" : "to the Echo", out, (mono_us() - t) / 1000);
     return 0;
 }
@@ -505,8 +546,8 @@ int audio_a2dp_aipc(void) { return 1; }
 /* left on the speaker by a hassmic that is gone: back to the Echo (core_volume has the mixer's level back already) */
 void audio_a2dp_reset(void)
 {
-    char out[64]; char *get[] = { "/system/bin/lipc-get-prop", "-s", "com.doppler.audiod", "OutputDevice", NULL };
-    core_run(get, out, sizeof out);
+    char out[64] = "";
+    output_device_read(out, sizeof out);
     if (!strncmp(out, "BT##", 4)) audio_a2dp_route(0, 0, "");
 }
 

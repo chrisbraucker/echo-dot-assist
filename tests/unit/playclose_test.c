@@ -32,6 +32,7 @@ static char block[50 * BPMS];
 static char core_run_output[64];
 static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
 static int spawn_count;
+static int core_run_count;
 static char spawn_args[4][128];
 static int stock_set_started, stock_set_delay_ms;
 static char stock_set_args[3][128];
@@ -71,6 +72,7 @@ unsigned MixerGetSampleSizeBits(MixerHandle h) { (void)h; return 0; }
 #if defined(NATIVE_AUDIO_LIPC)
 void core_run(char *const argv[], char *out, size_t n)
 {
+    pthread_mutex_lock(&spawn_lock); core_run_count++; pthread_mutex_unlock(&spawn_lock);
     if (argv[0] && !strcmp(argv[0], "/system/bin/audio_manager_set_prop")) {
         struct timespec delay;
         int ms;
@@ -81,6 +83,10 @@ void core_run(char *const argv[], char *out, size_t n)
         delay.tv_sec = ms / 1000; delay.tv_nsec = (long)(ms % 1000) * 1000000L;
         if (ms) nanosleep(&delay, NULL);
         FakeLipcSetValue(argv[1], atoi(argv[2]));
+    } else if (argv[0] && !strcmp(argv[0], "/system/bin/lipc-set-prop") && argv[3] &&
+               !strcmp(argv[3], "A2DPSourceConnect") && argv[4]) {
+        FakeLipcSetOutputDevice(argv[4][0] == '1' ? "BT##Test" : "SPEAKER##");
+        if (n) snprintf(out, n, "Success\n");
     } else if (n) snprintf(out, n, "%s", core_run_output);
 }
 void core_spawn(char *const argv[])
@@ -202,6 +208,45 @@ static void volume_tests(void)
           !strcmp(stock_set_args[1], "TTSVolume") && !strcmp(stock_set_args[2], "44"),
           "setter fallback preserves property and value");
     pthread_mutex_unlock(&spawn_lock);
+    check(wait_for_value("TTSVolume", 44), "stock fallback finishes before route tests");
+}
+
+static void route_tests(void)
+{
+    FakeLipcReset();
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    audio_a2dp_reset();
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 0 && FakeLipcStringGetCalls() == 1,
+          "native OutputDevice getter avoids a subprocess when already on the Echo speaker");
+    pthread_mutex_unlock(&spawn_lock);
+
+    FakeLipcReset(); FakeLipcSetOutputDevice("BT##Test");
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    audio_a2dp_reset();
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 1 && !strcmp(FakeLipcGetOutputDevice(), "SPEAKER##") && FakeLipcStringGetCalls() == 2,
+          "reset keeps the stock route setter and verifies it through native LIPC");
+    pthread_mutex_unlock(&spawn_lock);
+
+    FakeLipcReset();
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    audio_a2dp_route(1, 0x001122334455ULL, "Test");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 1 && !strcmp(FakeLipcGetOutputDevice(), "BT##Test") && FakeLipcStringGetCalls() == 1,
+          "route connect polls OutputDevice through native LIPC after the stock setter");
+    pthread_mutex_unlock(&spawn_lock);
+    audio_a2dp_route(0, 0x001122334455ULL, "Test");
+    check(!strcmp(FakeLipcGetOutputDevice(), "SPEAKER##"), "route disconnect still returns to the Echo speaker");
+
+    FakeLipcReset(); FakeLipcFailStringGet(1);
+    snprintf(core_run_output, sizeof core_run_output, "SPEAKER##\n");
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    audio_a2dp_reset();
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 1 && FakeLipcStringGetCalls() == 1,
+          "failed native OutputDevice getter falls back to the stock CLI");
+    pthread_mutex_unlock(&spawn_lock);
 }
 #endif
 
@@ -223,6 +268,7 @@ int main(void)
 {
 #if defined(NATIVE_AUDIO_LIPC)
     volume_tests();
+    route_tests();
 #endif
     long t = reply(2500, PLAY_OUT, -1);
     printf("     a reply of 2.5 s: closed after %ld ms, the speaker silent %ld ms before\n", t, now_ms - silent_at);
