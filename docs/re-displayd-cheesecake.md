@@ -150,8 +150,8 @@ The error branches identify the corresponding missing token, type, or time param
 These are positional string parameters, not named JSON fields.
 
 The static all-alert loader contains the JSON field strings `alerts`, `token`, `type`, and `scheduledTime`, with separate parse-error paths for token, type, and time.
-The live `AddAlerts` probe below confirms one accepted document shape with a root object containing an `alerts` array of objects whose `token`, `type`, and `scheduledTime` values are strings.
-Only a one-item array was tested, so empty or multi-item behavior, unknown fields, and whether a batch is applied atomically remain unverified.
+The live `AddAlerts` probes below confirm a root object containing an `alerts` array of objects whose `token`, `type`, and `scheduledTime` values are strings.
+One- and two-item arrays were tested; empty arrays, arrays larger than two, unknown fields, and whether a batch is applied atomically remain unverified.
 
 The static alert-type parser at `0x1c414` maps `TIMER`, `ALARM`, and `REMINDER` to internal values 1, 2, and 3, and its unknown-type branch rejects other values.
 `AlertScheduler::scheduleUpcomingAlertTaskLocked` explicitly declines types other than `TIMER` and `ALARM` for its upcoming-alert notification task.
@@ -186,6 +186,18 @@ The [capture](../../../research/capability-evaluations/display-addalerts-probe-2
 The ARM32 probe compiled with `-Wall -Wextra -Werror`, the host wrapper passed `sh -n`, and the remote temporary binary was removed by the wrapper.
 Puffin was then left stopped with DisplayD still running to keep the AIPC publisher identity available for continued probe work.
 This verifies the tested one-item JSON shape and token deletion on this 8349 build; it does not establish batch atomicity, other alert object fields, or Hassmic-domain authorization.
+
+### Two-item AddAlerts batch probe (2026-12-19)
+
+The `alerts-batch-smoke` mode sends one `AddAlerts` event containing two `REMINDER` objects with distinct tokens and the same UTC scheduled time, then publishes `DeleteAlert` for each token.
+Baseline `scheduledAlertsCount` was zero, and DisplayD PID 1964 remained running while Puffin was stopped for the event test.
+DisplayD logged one `AddAlerts` receipt and `IPCHandle::handleAllAlerts`, followed by two `AlertDisplayManager::addAlert` calls and two successful time parses to `1797770611000` milliseconds.
+It then logged two `DeleteAlert` receipts and delete-handler executions, one second apart.
+After Puffin was started for property readback, `scheduledAlertsCount` returned zero, and Puffin was stopped again while DisplayD remained PID 1964.
+The [batch capture](../../../research/capability-evaluations/display-addalerts-batch-20261219T124233Z/) contains the baseline, payload output, event log, property readback, and final service state.
+Immediate property queries after Puffin startup returned no selected property rows on two occasions; retry queries returned the expected alert count, so callers should allow for property-service readiness after starting Puffin.
+This verifies two valid entries are processed individually and deletable by token; it does not prove atomic batch application, partial-error behavior, larger arrays, or visual output.
+The ARM32 probe compiled with `-Wall -Wextra -Werror`, the host wrapper passed `sh -n`, and the temporary device binary was removed.
 
 ### APL-T receiver schema recovered statically (2026-11-30)
 
