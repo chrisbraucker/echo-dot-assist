@@ -292,6 +292,15 @@ No matrix sysfs writes were made during these tests.
 The traced screen-power path changes DisplayD's internal screen gate and clears/replays frames; it does not toggle a separate GPIO or sysfs enable.
 The events are runtime-only, and screen-state restoration after a DisplayD restart remains untested.
 
+### Hassmic-domain screen-gate transition (2026-12-19)
+
+With `displayState=1`, Puffin stopped, and DisplayD PID 1964 left running, the numeric `AipcWrapper` probe ran as UID/GID 5100/2901 in `u:r:hassmic:s0` and published `displayStateChanged=0` followed by `displayStateChanged=1` through service UUID 128 and module `0x401`.
+Both `initServer(0)` and `sendEvent` returned `1`, and DisplayD logged receipt and handler execution for both events.
+After the `0` event, all three AW21036 frame files were zero-filled; after the `1` event, the saved frame bytes matched the pre-test clock frame exactly.
+Puffin restarted as PID 13606, DisplayD remained PID 1964, `displayState` read back as `1`, and `MainVolume` remained `20`.
+The probe ran while global SELinux was Enforcing but the active policy marked `hassmic` permissive, so this confirms the target UID, groups, and domain path only under permissive-domain policy.
+No matrix sysfs writes or policy changes were made, and the complete output is retained in the [screen-gate capture](../../../research/capability-evaluations/display-gate-hassmic-20261219T114130Z/).
+
 ### Native volume overlay event (2026-11-30)
 
 Static strings identify `SpeakerVolumeSet`, `handleVolumeSetEvent`, `VolumeDisplayValidator`, and the source labels `LOCAL_API` and `DIRECTIVE`.
