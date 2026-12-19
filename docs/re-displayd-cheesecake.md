@@ -141,7 +141,7 @@ Its `IPCHandle` event dispatcher routes `SetAlert` to handler block `0x4c658`, `
 |---|---|---|
 | `SetAlert` | Three required strings in order: token, alert type, scheduled time | `AlertDisplayManager::handleSetAlert` |
 | `DeleteAlert` | One required string: alert token | `AlertDisplayManager::handleDeleteAlert` |
-| `AddAlerts` | One required string named `alertsJSON` | `AlertDisplayManager::handleAllAlerts` |
+| `AddAlerts` | One required string named `alertsJSON` | `IPCHandle::handleAllAlerts`, then the AlertDisplayManager bulk path |
 
 The AIPC event envelope starts with the event-name string, which the generic published-event receiver consumes before invoking these handlers.
 Each `SetAlert` handler string is read by a separate `AipcPayload::getStringParam(std::string&)` call, and three local strings are then passed to the manager callback in token, type, time order.
@@ -150,7 +150,8 @@ The error branches identify the corresponding missing token, type, or time param
 These are positional string parameters, not named JSON fields.
 
 The static all-alert loader contains the JSON field strings `alerts`, `token`, `type`, and `scheduledTime`, with separate parse-error paths for token, type, and time.
-This establishes the field names used by `AddAlerts`, while the full JSON envelope and array/object constraints have not been independently replayed.
+The live `AddAlerts` probe below confirms one accepted document shape with a root object containing an `alerts` array of objects whose `token`, `type`, and `scheduledTime` values are strings.
+Only a one-item array was tested, so empty or multi-item behavior, unknown fields, and whether a batch is applied atomically remain unverified.
 
 The static alert-type parser at `0x1c414` maps `TIMER`, `ALARM`, and `REMINDER` to internal values 1, 2, and 3, and its unknown-type branch rejects other values.
 `AlertScheduler::scheduleUpcomingAlertTaskLocked` explicitly declines types other than `TIMER` and `ALARM` for its upcoming-alert notification task.
@@ -173,8 +174,18 @@ With Puffin stopped, the probe's `SetAlert` and `DeleteAlert` calls both returne
 DisplayD's log confirms receipt of `SetAlert`, creation of an alert object, and parsing of the scheduled timestamp to `1797769004000` milliseconds, followed by receipt of `DeleteAlert` and execution of `AlertDisplayManager::handleDeleteAlert`.
 The [probe output](../../../research/capability-evaluations/display-alert-probe-20261219T121612Z/probe-run.txt), [DisplayD log excerpt](../../../research/capability-evaluations/display-alert-probe-20261219T121612Z/alert-log.txt), and [post-test state](../../../research/capability-evaluations/display-alert-probe-20261219T121612Z/status-after.txt) record the run.
 Puffin was restored as PID 15973, DisplayD remained PID 1964, `displayState` returned 1, and `MainVolume` remained 20.
-No visual state was sampled during the short reminder cycle, and there is no independent alert-list readback to prove deletion beyond the DisplayD delete-handler receipt.
+No visual state or independent alert-count readback was sampled during this short `SetAlert`-only reminder run.
 The probe used Puffin's stock AIPC module identity with Puffin's Unix UID/GID from a root ADB launch; it does not establish a replacement publisher identity or Hassmic SELinux authorization.
+
+### AddAlerts JSON envelope confirmed with a live probe (2026-12-19)
+
+The existing ARM32 probe now supports `alerts-smoke`, which publishes one `AddAlerts` JSON string in the form `{"alerts":[{"token":"<token>","type":"REMINDER","scheduledTime":"<UTC_TIME>"}]}` and then sends `DeleteAlert` for the same token.
+The test ran with baseline `scheduledAlertsCount=0`, `displayState=1`, and Puffin stopped; DisplayD logged receipt of `AddAlerts`, the `IPCHandle::handleAllAlerts` path, alert-object creation, and successful time parsing to `1797770067000` milliseconds.
+One second later DisplayD logged receipt of `DeleteAlert` and execution of `AlertDisplayManager::handleDeleteAlert`, and after Puffin was restored the independent AIPC property read returned `scheduledAlertsCount=0`.
+The [capture](../../../research/capability-evaluations/display-addalerts-probe-20261219T123425Z/) preserves the payload invocation, DisplayD log, and pre/post state.
+The ARM32 probe compiled with `-Wall -Wextra -Werror`, the host wrapper passed `sh -n`, and the remote temporary binary was removed by the wrapper.
+Puffin was then left stopped with DisplayD still running to keep the AIPC publisher identity available for continued probe work.
+This verifies the tested one-item JSON shape and token deletion on this 8349 build; it does not establish batch atomicity, other alert object fields, or Hassmic-domain authorization.
 
 ### APL-T receiver schema recovered statically (2026-11-30)
 
