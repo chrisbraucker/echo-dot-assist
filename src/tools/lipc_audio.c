@@ -14,6 +14,7 @@ static const struct { const char *service, *name; int min, max, writable, string
     { "com.doppler.audiod", "SilenceMic", 0, 1, 0, 0 },
     { "com.doppler.audiod", "OutputDevice", 0, 0, 0, 1 },
     { "com.doppler.lasp", "LASP_CMD_GET_ASP_DEBUG_INFO", 0, 0, 0, 1 },
+    { "com.doppler.lasp", "LASP_CMD_GET_USER_EQ_INFO", 0, 0, 0, 1 },
     { "com.doppler.lasp", "LASP_CMD_SET_LISTENING_MODE", 0, 1, 1, 0 },
     { "com.doppler.lasp", "LASP_CMD_NOTIFY_ASR_STREAM_STOPPED", 1, 1, 1, 0 },
 };

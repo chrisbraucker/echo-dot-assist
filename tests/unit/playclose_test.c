@@ -29,7 +29,7 @@ static long now_ms, pickup, cut_at, silent_at, closed_at;
 static int stuck, queued, flushed, closed, drained;
 static char block[50 * BPMS];
 #if defined(NATIVE_AUDIO_LIPC)
-static char core_run_output[64];
+static char core_run_output[256];
 static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
 static int spawn_count;
 static int core_run_count;
@@ -274,6 +274,47 @@ static void route_tests(void)
     pthread_mutex_unlock(&spawn_lock);
 }
 
+static void eq_lipc_tests(void)
+{
+    static const char eq[] = "{\"bands\":[{\"name\":\"BASS\",\"level\":0},{\"name\":\"MIDRANGE\",\"level\":0},{\"name\":\"TREBLE\",\"level\":0}]}";
+    char out[256];
+    FakeLipcReset();
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    check(afe_eq_get(out, sizeof out) && !strcmp(out, eq), "native LASP EQ getter returns the exact JSON value");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 0 && FakeLipcStringGetCalls() == 1,
+          "native LASP EQ getter avoids a subprocess");
+    pthread_mutex_unlock(&spawn_lock);
+
+    FakeLipcReset(); FakeLipcFailStringGet(1);
+    snprintf(core_run_output, sizeof core_run_output, "%s\n", eq);
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    check(afe_eq_get(out, sizeof out) && !strncmp(out, eq, strlen(eq)) && out[strlen(eq)] == '\n',
+          "failed native LASP EQ getter falls back to the stock CLI");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 1 && FakeLipcStringGetCalls() == 1,
+          "LASP EQ fallback runs once after a failed native getter");
+    pthread_mutex_unlock(&spawn_lock);
+
+    FakeLipcReset();
+    snprintf(core_run_output, sizeof core_run_output, "%s\n", eq);
+    char small[8];
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    int eq_small_ok = afe_eq_get(small, sizeof small);
+    pthread_mutex_lock(&spawn_lock);
+    check(eq_small_ok && core_run_count == 1,
+          "undersized native EQ result falls back to the bounded stock CLI output");
+    pthread_mutex_unlock(&spawn_lock);
+
+    FakeLipcReset();
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    check(!afe_eq_get(out, 0), "LASP EQ getter rejects an empty output buffer");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 0 && FakeLipcStringGetCalls() == 0,
+          "empty LASP EQ output does not call LIPC or the stock CLI");
+    pthread_mutex_unlock(&spawn_lock);
+}
+
 static void afe_lasp_tests(void)
 {
     struct timespec start, end;
@@ -328,6 +369,7 @@ int main(void)
 #if defined(NATIVE_AUDIO_LIPC)
     volume_tests();
     route_tests();
+    eq_lipc_tests();
     afe_lasp_tests();
 #endif
     long t = reply(2500, PLAY_OUT, -1);

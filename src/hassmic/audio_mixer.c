@@ -305,6 +305,7 @@ static void (*vol_lipc_free_string)(char *);
 static pthread_once_t vol_lipc_once = PTHREAD_ONCE_INIT;
 static atomic_flag vol_lipc_warned = ATOMIC_FLAG_INIT;
 static atomic_flag route_lipc_warned = ATOMIC_FLAG_INIT;
+static atomic_flag eq_lipc_warned = ATOMIC_FLAG_INIT;
 
 static void vol_lipc_load(void)
 {
@@ -354,22 +355,32 @@ static int vol_lipc_call(enum vol which, int write, int *value)
     return lipc_int_call(vol_service, vol_props[which], write, value);
 }
 
-static int output_device_lipc(char *out, size_t size)
+static int lipc_string_call(const char *service, const char *property, char *out, size_t size)
 {
     void *client;
     char *value = NULL;
     int status;
-    if (!size) return -1;
+    size_t length;
+    if (!out || !size) return -1;
+    out[0] = 0;
     pthread_once(&vol_lipc_once, vol_lipc_load);
     if (!vol_lipc_open || !vol_lipc_close || !vol_lipc_get_string || !vol_lipc_free_string) return -1;
     client = vol_lipc_open();
     if (!client) return -1;
-    status = vol_lipc_get_string(client, vol_service, "OutputDevice", &value);
-    if (!status && value) snprintf(out, size, "%s", value);
-    else if (!status) status = -1;
+    status = vol_lipc_get_string(client, service, property, &value);
+    if (!status && value && value[0]) {
+        length = strlen(value);
+        if (length >= size) status = -2;
+        else memcpy(out, value, length + 1);
+    } else if (!status) status = -1;
     if (value) vol_lipc_free_string(value);
     vol_lipc_close(client);
     return status;
+}
+
+static int output_device_lipc(char *out, size_t size)
+{
+    return lipc_string_call(vol_service, "OutputDevice", out, size);
 }
 
 static pthread_mutex_t vol_queue_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -469,7 +480,7 @@ void vol_write(enum vol which, int v)
 #endif
 }
 
-/* The front end: LIPC properties of com.doppler.lasp, through the stock tools (FINDINGS.md "Listening mode") */
+/* LASP LIPC properties use the native client where validated, with stock-tool fallbacks (FINDINGS.md "Listening mode"). */
 #if defined(NATIVE_AUDIO_LIPC)
 /* One FIFO avoids blocking main.c's core-lock-held caller and keeps listening/stop transitions ordered. */
 enum afe_lasp_operation { AFE_LASP_SET_LISTENING, AFE_LASP_STREAM_STOPPED };
@@ -589,6 +600,14 @@ int afe_arbitration(long ts, long te, char *json, size_t n)
 
 int afe_eq_get(char *json, size_t n)
 {
+    if (!json || !n) return 0;
+    json[0] = 0;
+#if defined(NATIVE_AUDIO_LIPC)
+    int status = lipc_string_call("com.doppler.lasp", "LASP_CMD_GET_USER_EQ_INFO", json, n);
+    if (!status) return 1;
+    if (!atomic_flag_test_and_set(&eq_lipc_warned))
+        fprintf(stderr, "audio: native LIPC LASP EQ getter failed (%d); using lipc-get-prop\n", status);
+#endif
     char *argv[] = { "/system/bin/lipc-get-prop", "-s", "com.doppler.lasp", "LASP_CMD_GET_USER_EQ_INFO", NULL };
     core_run(argv, json, n);
     return json[0] != 0;

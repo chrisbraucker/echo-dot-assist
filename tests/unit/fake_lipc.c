@@ -114,6 +114,10 @@ int LipcGetStringProperty(void *client, const char *service, const char *propert
             int n = snprintf(debug, sizeof debug, "{\"InListeningMode\":%s}", listening_mode ? "true" : "false") + 1;
             *value = malloc((size_t)n);
             if (*value) memcpy(*value, debug, (size_t)n);
+        } else if (!strcmp(service, "com.doppler.lasp") && !strcmp(property, "LASP_CMD_GET_USER_EQ_INFO")) {
+            static const char eq[] = "{\"bands\":[{\"name\":\"BASS\",\"level\":0},{\"name\":\"MIDRANGE\",\"level\":0},{\"name\":\"TREBLE\",\"level\":0}]}";
+            *value = malloc(sizeof eq);
+            if (*value) memcpy(*value, eq, sizeof eq);
         }
         else failed = 1;
         if (!*value) failed = 1;
