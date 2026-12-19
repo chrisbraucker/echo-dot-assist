@@ -206,7 +206,9 @@ The channel-to-physical-LED mapping was not recovered, and the operator did not 
 Both SetAlert and DeleteAlert returned local queue status 1, with DisplayD logs independently confirming receipt.
 The test ran from root ADB with Puffin stopped, but the sender used Puffin's stock publisher identity and EventMgr module `0x401`; it does not establish a dedicated Hassmic publisher or enforcing-domain authorization.
 The [capture](../../../research/capability-evaluations/display-setalert-timer-alarm-20261219T152640Z/) preserves the probe outputs, receiver logs, frame samples, and before/after status.
-These short-lived probes establish scheduling and cancellation before expiry, not alert firing, expiry audio, reboot persistence, or the physical channel layout.
+The short `SetAlert`/`DeleteAlert` capture established scheduling and cancellation before the scheduled time.
+The later [direct TIMER expiry probe](../../../research/capability-evaluations/displayd-timer-expiry-20261219T221923Z/analysis.md) showed that priority-2 countdown presentation remained active at least 29.9 seconds after its scheduled time and completed after explicit `DeleteAlert`.
+Neither capture tests audible timer firing or reboot persistence, and the physical channel layout and stock owner of expiry audio remain unknown.
 
 The follow-up `REMINDER` probe used a unique NotificationsV4 token scheduled one day ahead and sampled all three AW21036 frame channels for 18 samples before deleting the token.
 DisplayD logged alert-object creation and scheduled-time parsing followed by the normal delete handler, but no upcoming-alert task, focus request, or session activation appeared in the captured interval.
