@@ -1,9 +1,11 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static const struct { const char *service, *name; int min, max, writable, string; } properties[] = {
@@ -31,6 +33,45 @@ static int valid_bt_address(const char *address)
     if (!address || strlen(address) != 12) return 0;
     for (int i = 0; i < 12; i++) if (!isxdigit((unsigned char)address[i])) return 0;
     return 1;
+}
+
+static int test_transport_paths(const char *fifo, const char *const *files, size_t file_count)
+{
+    struct stat st;
+    int read_fd, write_fd;
+    read_fd = open(fifo, O_RDONLY | O_NONBLOCK);
+    if (read_fd < 0) {
+        fprintf(stderr, "lipc-audio: FIFO read-open check failed: %s\n", strerror(errno));
+        return 1;
+    }
+    if (fstat(read_fd, &st) || !S_ISFIFO(st.st_mode)) {
+        close(read_fd);
+        fprintf(stderr, "lipc-audio: expected a FIFO\n");
+        return 1;
+    }
+    write_fd = open(fifo, O_WRONLY | O_NONBLOCK);
+    if (write_fd < 0) {
+        close(read_fd);
+        fprintf(stderr, "lipc-audio: FIFO write-open check failed: %s\n", strerror(errno));
+        return 1;
+    }
+    close(write_fd);
+    close(read_fd);
+    for (size_t i = 0; i < file_count; i++) {
+        int fd = open(files[i], O_WRONLY | O_NONBLOCK);
+        if (fd < 0) {
+            fprintf(stderr, "lipc-audio: log write-open check failed: %s\n", strerror(errno));
+            return 1;
+        }
+        if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+            close(fd);
+            fprintf(stderr, "lipc-audio: expected a regular log file\n");
+            return 1;
+        }
+        close(fd);
+    }
+    puts("transport-ready");
+    return 0;
 }
 
 static int listening_state(void *client, int (*get_string)(void *, const char *, const char *, char **),
@@ -204,6 +245,16 @@ int main(int argc, char **argv)
     int test_listening, test_eq_set, test_a2dp, property_string;
     int index, rc, value;
 
+    if (argc > 1 && !strcmp(argv[1], "test-transport")) {
+        const char *files[3];
+        if (argc != 6) {
+            fprintf(stderr, "usage: lipc-audio test-transport FIFO LOG1 LOG2 LOG3\n");
+            return 2;
+        }
+        files[0] = argv[3]; files[1] = argv[4]; files[2] = argv[5];
+        return test_transport_paths(argv[2], files, 3);
+    }
+
     test_listening = argc == 2 && !strcmp(argv[1], "test-lasp-listening-mode");
     test_eq_set = argc == 2 && !strcmp(argv[1], "test-lasp-eq-set");
     test_a2dp = argc == 3 && !strcmp(argv[1], "test-a2dp-disconnect");
@@ -213,7 +264,7 @@ int main(int argc, char **argv)
     }
     if (!test_listening && !test_eq_set && !test_a2dp && !((argc == 3 && !strcmp(argv[1], "get")) ||
                              (argc == 4 && !strcmp(argv[1], "set")))) {
-        fprintf(stderr, "usage: lipc-audio get PROPERTY | set PROPERTY VALUE | test-lasp-listening-mode | test-lasp-eq-set | test-a2dp-disconnect 12_HEX_DIGITS\n");
+        fprintf(stderr, "usage: lipc-audio get PROPERTY | set PROPERTY VALUE | test-lasp-listening-mode | test-lasp-eq-set | test-a2dp-disconnect 12_HEX_DIGITS | test-transport FIFO LOG1 LOG2 LOG3\n");
         return 2;
     }
     index = test_listening || test_eq_set || test_a2dp ? -1 : property_index(argv[2]);

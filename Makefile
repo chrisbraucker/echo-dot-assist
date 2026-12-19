@@ -871,6 +871,8 @@ unit-audio-lipc:
 	LD_LIBRARY_PATH=$(CURDIR)/build build/lipc-audio-host-test test-lasp-eq-set
 	LD_LIBRARY_PATH=$(CURDIR)/build build/lipc-audio-host-test test-a2dp-disconnect 001122aabbcc
 	@LD_LIBRARY_PATH=$(CURDIR)/build build/lipc-audio-host-test test-a2dp-disconnect invalid >/dev/null 2>&1; rc=$$?; test $$rc -eq 2
+	@set -e; transport_tmpdir=$$(mktemp -d); trap 'rm -rf "$$transport_tmpdir"' EXIT; mkfifo "$$transport_tmpdir/micAsr.pcm"; touch "$$transport_tmpdir/pryon.stdout" "$$transport_tmpdir/pryon.stderr" "$$transport_tmpdir/mixcap.stderr"; build/lipc-audio-host-test test-transport "$$transport_tmpdir/micAsr.pcm" "$$transport_tmpdir/pryon.stdout" "$$transport_tmpdir/pryon.stderr" "$$transport_tmpdir/mixcap.stderr"
+	@LD_LIBRARY_PATH=$(CURDIR)/build build/lipc-audio-host-test test-transport /does-not-exist /does-not-exist /does-not-exist /does-not-exist >/dev/null 2>&1; rc=$$?; test $$rc -eq 1
 # the page's band (web/ring.js) against ring_band.c's, pixel for pixel
 unit-band_map:
 	if command -v node >/dev/null; then .venv/bin/python tests/unit/band_map_test.py; elif [ -n "$$CI" ]; then echo "band map: node missing"; exit 1; else echo "band map: node missing, skipped"; fi
