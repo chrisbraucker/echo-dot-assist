@@ -301,6 +301,7 @@ static void (*vol_lipc_close)(void *);
 static int (*vol_lipc_get)(void *, const char *, const char *, int *);
 static int (*vol_lipc_set)(void *, const char *, const char *, int);
 static int (*vol_lipc_get_string)(void *, const char *, const char *, char **);
+static int (*vol_lipc_set_string)(void *, const char *, const char *, const char *);
 static void (*vol_lipc_free_string)(char *);
 static pthread_once_t vol_lipc_once = PTHREAD_ONCE_INIT;
 static atomic_flag vol_lipc_warned = ATOMIC_FLAG_INIT;
@@ -316,6 +317,7 @@ static void vol_lipc_load(void)
     *(void **)&vol_lipc_get = dlsym(vol_lipc_lib, "LipcGetIntProperty");
     *(void **)&vol_lipc_set = dlsym(vol_lipc_lib, "LipcSetIntProperty");
     *(void **)&vol_lipc_get_string = dlsym(vol_lipc_lib, "LipcGetStringProperty");
+    *(void **)&vol_lipc_set_string = dlsym(vol_lipc_lib, "LipcSetStringProperty");
     *(void **)&vol_lipc_free_string = dlsym(vol_lipc_lib, "LipcFreeString");
 }
 
@@ -374,6 +376,19 @@ static int lipc_string_call(const char *service, const char *property, char *out
         else memcpy(out, value, length + 1);
     } else if (!status) status = -1;
     if (value) vol_lipc_free_string(value);
+    vol_lipc_close(client);
+    return status;
+}
+
+static int lipc_string_set_call(const char *service, const char *property, const char *value)
+{
+    void *client;
+    int status;
+    pthread_once(&vol_lipc_once, vol_lipc_load);
+    if (!vol_lipc_open || !vol_lipc_close || !vol_lipc_set_string) return -1;
+    client = vol_lipc_open();
+    if (!client) return -1;
+    status = vol_lipc_set_string(client, service, property, value);
     vol_lipc_close(client);
     return status;
 }
@@ -482,9 +497,9 @@ void vol_write(enum vol which, int v)
 
 /* LASP LIPC properties use the native client where validated, with stock-tool fallbacks (FINDINGS.md "Listening mode"). */
 #if defined(NATIVE_AUDIO_LIPC)
-/* One FIFO avoids blocking main.c's core-lock-held caller and keeps listening/stop transitions ordered. */
-enum afe_lasp_operation { AFE_LASP_SET_LISTENING, AFE_LASP_STREAM_STOPPED };
-struct afe_lasp_request { struct afe_lasp_request *next; enum afe_lasp_operation operation; int value; };
+/* One FIFO avoids blocking main.c's core-lock-held caller and keeps LASP state and EQ writes ordered. */
+enum afe_lasp_operation { AFE_LASP_SET_LISTENING, AFE_LASP_STREAM_STOPPED, AFE_LASP_SET_EQ };
+struct afe_lasp_request { struct afe_lasp_request *next; enum afe_lasp_operation operation; int value; char *text; };
 static pthread_mutex_t afe_lasp_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t afe_lasp_cv = PTHREAD_COND_INITIALIZER;
 static pthread_once_t afe_lasp_once = PTHREAD_ONCE_INIT;
@@ -500,11 +515,18 @@ static void afe_lasp_run(const struct afe_lasp_request *request)
         int set_value = request->value;
         if (!lipc_int_call("com.doppler.lasp", "LASP_CMD_SET_LISTENING_MODE", 1, &set_value)) return;
         if (!atomic_flag_test_and_set(&afe_lasp_warned))
-            fprintf(stderr, "audio: native LIPC LASP listening setter failed; using lipc-set-prop\n");
+            fprintf(stderr, "audio: native LIPC LASP setter failed; using lipc-set-prop\n");
         snprintf(value, sizeof value, "%d", request->value);
         argv[0] = "/system/bin/lipc-set-prop"; argv[1] = "-i";
         argv[2] = "com.doppler.lasp"; argv[3] = "LASP_CMD_SET_LISTENING_MODE";
         argv[4] = value; argv[5] = NULL;
+    } else if (request->operation == AFE_LASP_SET_EQ) {
+        if (!lipc_string_set_call("com.doppler.lasp", "LASP_CMD_SET_USER_EQ_INFO", request->text)) return;
+        if (!atomic_flag_test_and_set(&afe_lasp_warned))
+            fprintf(stderr, "audio: native LIPC LASP setter failed; using lipc-set-prop\n");
+        argv[0] = "/system/bin/lipc-set-prop"; argv[1] = "-s";
+        argv[2] = "com.doppler.lasp"; argv[3] = "LASP_CMD_SET_USER_EQ_INFO";
+        argv[4] = request->text; argv[5] = NULL;
     } else {
         argv[0] = "/system/bin/lipc-set-prop"; argv[1] = "-i";
         argv[2] = "com.doppler.lasp"; argv[3] = "LASP_CMD_NOTIFY_ASR_STREAM_STOPPED";
@@ -525,6 +547,7 @@ static void *afe_lasp_worker(void *arg)
         if (!afe_lasp_head) afe_lasp_tail = NULL;
         pthread_mutex_unlock(&afe_lasp_mu);
         afe_lasp_run(request);
+        free(request->text);
         free(request);
     }
     return NULL;
@@ -539,9 +562,12 @@ static void afe_lasp_worker_start(void)
     }
 }
 
-static void afe_lasp_enqueue(enum afe_lasp_operation operation, int value, char *const fallback[])
+static void afe_lasp_enqueue(enum afe_lasp_operation operation, int value, const char *text, char *const fallback[])
 {
     struct afe_lasp_request *request = malloc(sizeof *request);
+    if (request && text) request->text = strdup(text);
+    else if (request) request->text = NULL;
+    if (request && text && !request->text) { free(request); request = NULL; }
     if (!request) {
         /* shortcut: allocator exhaustion falls back to the old async path and can bypass queued ordering; use a fixed pool if observed. */
         fprintf(stderr, "audio: LASP queue allocation failed; using the stock asynchronous command\n");
@@ -553,6 +579,7 @@ static void afe_lasp_enqueue(enum afe_lasp_operation operation, int value, char 
     request->value = value;
     pthread_once(&afe_lasp_once, afe_lasp_worker_start);
     if (!afe_lasp_worker_ready) {
+        free(request->text);
         free(request);
         core_spawn(fallback);
         return;
@@ -570,7 +597,7 @@ void afe_listening(int on)
 {
     char *argv[] = { "/system/bin/lipc-set-prop", "-i", "com.doppler.lasp", "LASP_CMD_SET_LISTENING_MODE", on ? "1" : "0", NULL };
 #if defined(NATIVE_AUDIO_LIPC)
-    afe_lasp_enqueue(AFE_LASP_SET_LISTENING, !!on, argv);
+    afe_lasp_enqueue(AFE_LASP_SET_LISTENING, !!on, NULL, argv);
 #else
     core_spawn(argv);
 #endif
@@ -580,7 +607,7 @@ void afe_stream_stopped(void)
 {
     char *argv[] = { "/system/bin/lipc-set-prop", "-i", "com.doppler.lasp", "LASP_CMD_NOTIFY_ASR_STREAM_STOPPED", "1", NULL };
 #if defined(NATIVE_AUDIO_LIPC)
-    afe_lasp_enqueue(AFE_LASP_STREAM_STOPPED, 1, argv);
+    afe_lasp_enqueue(AFE_LASP_STREAM_STOPPED, 1, NULL, argv);
 #else
     core_spawn(argv);
 #endif
@@ -615,8 +642,13 @@ int afe_eq_get(char *json, size_t n)
 
 void afe_eq_set(const char *json)
 {
+#if defined(NATIVE_AUDIO_LIPC)
+    char *argv[] = { "/system/bin/lipc-set-prop", "-s", "com.doppler.lasp", "LASP_CMD_SET_USER_EQ_INFO", (char *)json, NULL };
+    afe_lasp_enqueue(AFE_LASP_SET_EQ, 0, json, argv);
+#else
     char *argv[] = { "/system/bin/lipc-set-prop", "-s", "com.doppler.lasp", "LASP_CMD_SET_USER_EQ_INFO", (char *)json, NULL };
     core_spawn(argv);
+#endif
 }
 
 /* The Bluetooth speaker's route (btout.c, docs/re-a2dp-source.md): "1:<address>" in the LIPC string property

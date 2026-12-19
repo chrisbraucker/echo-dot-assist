@@ -14,6 +14,13 @@ int FakeLipcLaspSetCalls(void);
 int FakeLipcLaspSetValueAt(int index);
 void FakeLipcSetListeningMode(int value);
 int FakeLipcStringGetCalls(void);
+int FakeLipcStringSetCalls(void);
+void FakeLipcFailStringSet(int fail);
+const char *FakeLipcGetEqJson(void);
+void FakeLipcSetEqJson(const char *json);
+void FakeLipcStreamStopped(void);
+int FakeLipcLaspEventCount(void);
+const char *FakeLipcLaspEventAt(int index);
 const char *FakeLipcGetOutputDevice(void);
 int FakeLipcSetStarted(void);
 

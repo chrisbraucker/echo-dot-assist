@@ -80,6 +80,66 @@ static int test_lasp_listening_mode(void *client, int (*get_string)(void *, cons
     return set_on && set_off && restored ? 0 : 1;
 }
 
+static int eq_levels(const char *json, int levels[3])
+{
+    static const char *const names[] = { "BASS", "MIDRANGE", "TREBLE" };
+    if (!json || !strstr(json, "\"bands\"") || !strstr(json, "]}")) return -1;
+    for (int i = 0; i < 3; i++) {
+        char field[64]; const char *at; char *end; long value;
+        snprintf(field, sizeof field, "\"name\":\"%s\",\"level\":", names[i]);
+        at = strstr(json, field);
+        if (!at || strstr(at + strlen(field), field)) return -1;
+        errno = 0;
+        value = strtol(at + strlen(field), &end, 10);
+        if (errno || end == at + strlen(field) || value < -6 || value > 6 || (*end != '}' && *end != ',')) return -1;
+        levels[i] = (int)value;
+    }
+    return 0;
+}
+
+static int test_lasp_eq_set(void *client, int (*get_string)(void *, const char *, const char *, char **),
+                            void (*free_string)(char *), int (*set_string)(void *, const char *, const char *, const char *))
+{
+    char *before = NULL, *after = NULL, *restored_value = NULL;
+    int levels[3] = {0}, changed[3] = {0}, actual[3] = {0};
+    char requested[256];
+    int get_before, set_status = -1, get_after = -1, restore_status = -1, verify_status = -1;
+    int changed_matches = 0, restored = 0;
+    get_before = get_string(client, "com.doppler.lasp", "LASP_CMD_GET_USER_EQ_INFO", &before);
+    if (get_before || !before || !before[0]) {
+        printf("{\"get_before_status\":%d,\"error\":\"could not read baseline EQ\"}\n", get_before);
+        if (before) free_string(before);
+        return 1;
+    }
+    if (eq_levels(before, levels)) {
+        printf("{\"get_before_status\":0,\"error\":\"baseline EQ has an unsupported JSON shape\"}\n");
+        free_string(before);
+        return 1;
+    }
+    memcpy(changed, levels, sizeof changed);
+    changed[0] += changed[0] == 6 ? -1 : 1;
+    snprintf(requested, sizeof requested,
+             "{\"bands\":[{\"name\":\"BASS\",\"level\":%d},{\"name\":\"MIDRANGE\",\"level\":%d},{\"name\":\"TREBLE\",\"level\":%d}]}",
+             changed[0], changed[1], changed[2]);
+    set_status = set_string(client, "com.doppler.lasp", "LASP_CMD_SET_USER_EQ_INFO", requested);
+    if (!set_status) {
+        get_after = get_string(client, "com.doppler.lasp", "LASP_CMD_GET_USER_EQ_INFO", &after);
+        changed_matches = !get_after && !eq_levels(after, actual) && !memcmp(changed, actual, sizeof changed);
+    }
+    restore_status = set_string(client, "com.doppler.lasp", "LASP_CMD_SET_USER_EQ_INFO", before);
+    verify_status = get_string(client, "com.doppler.lasp", "LASP_CMD_GET_USER_EQ_INFO", &restored_value);
+    restored = !restore_status && !verify_status && restored_value && !strcmp(before, restored_value);
+    printf("{\"get_before_status\":0,\"baseline_levels\":{\"BASS\":%d,\"MIDRANGE\":%d,\"TREBLE\":%d},"
+           "\"set_status\":%d,\"get_after_status\":%d,\"changed_levels\":{\"BASS\":%d,\"MIDRANGE\":%d,\"TREBLE\":%d},"
+           "\"changed_readback_matches\":%s,\"restore_status\":%d,\"verify_status\":%d,\"restored\":%s}\n",
+           levels[0], levels[1], levels[2], set_status, get_after, actual[0], actual[1], actual[2],
+           changed_matches ? "true" : "false", restore_status, verify_status, restored ? "true" : "false");
+    if (before) free_string(before);
+    if (after) free_string(after);
+    if (restored_value) free_string(restored_value);
+    return set_status == 0 && changed_matches && restored ? 0 : 1;
+}
+
 static int parse_value(const char *text, int max, int *value)
 {
     char *end;
@@ -99,28 +159,30 @@ int main(int argc, char **argv)
     int (*get_int)(void *, const char *, const char *, int *);
     int (*set_int)(void *, const char *, const char *, int);
     int (*get_string)(void *, const char *, const char *, char **);
+    int (*set_string)(void *, const char *, const char *, const char *);
     void (*free_string)(char *);
     char *string_value = NULL;
-    int test_listening, property_string;
+    int test_listening, test_eq_set, property_string;
     int index, rc, value;
 
     test_listening = argc == 2 && !strcmp(argv[1], "test-lasp-listening-mode");
-    if (!test_listening && !((argc == 3 && !strcmp(argv[1], "get")) ||
+    test_eq_set = argc == 2 && !strcmp(argv[1], "test-lasp-eq-set");
+    if (!test_listening && !test_eq_set && !((argc == 3 && !strcmp(argv[1], "get")) ||
                              (argc == 4 && !strcmp(argv[1], "set")))) {
-        fprintf(stderr, "usage: lipc-audio get PROPERTY | set PROPERTY VALUE | test-lasp-listening-mode\n");
+        fprintf(stderr, "usage: lipc-audio get PROPERTY | set PROPERTY VALUE | test-lasp-listening-mode | test-lasp-eq-set\n");
         return 2;
     }
-    index = test_listening ? -1 : property_index(argv[2]);
-    if (!test_listening && index < 0) {
+    index = test_listening || test_eq_set ? -1 : property_index(argv[2]);
+    if (!test_listening && !test_eq_set && index < 0) {
         fprintf(stderr, "lipc-audio: unsupported property %s\n", argv[2]);
         return 2;
     }
-    property_string = !test_listening && properties[index].string;
-    if (!test_listening && !strcmp(argv[1], "set") && !properties[index].writable) {
+    property_string = !test_listening && !test_eq_set && properties[index].string;
+    if (!test_listening && !test_eq_set && !strcmp(argv[1], "set") && !properties[index].writable) {
         fprintf(stderr, "lipc-audio: %s is read-only in this diagnostic\n", argv[2]);
         return 2;
     }
-    if (!test_listening && !strcmp(argv[1], "set") &&
+    if (!test_listening && !test_eq_set && !strcmp(argv[1], "set") &&
         (property_string || parse_value(argv[3], properties[index].max, &value) || value < properties[index].min)) {
         fprintf(stderr, "lipc-audio: %s accepts integer values from %d to %d\n",
                 argv[2], properties[index].min, properties[index].max);
@@ -137,14 +199,20 @@ int main(int argc, char **argv)
     *(void **)&get_int = dlsym(lib, "LipcGetIntProperty");
     *(void **)&set_int = dlsym(lib, "LipcSetIntProperty");
     *(void **)&get_string = dlsym(lib, "LipcGetStringProperty");
+    *(void **)&set_string = dlsym(lib, "LipcSetStringProperty");
     *(void **)&free_string = dlsym(lib, "LipcFreeString");
     if (!open_client || !get_int || !set_int) {
         fprintf(stderr, "lipc-audio: liblipc.so is missing a required property symbol\n");
         dlclose(lib);
         return 1;
     }
-    if ((property_string || test_listening) && (!get_string || !free_string)) {
+    if ((property_string || test_listening || test_eq_set) && (!get_string || !free_string)) {
         fprintf(stderr, "lipc-audio: liblipc.so is missing a required string-property symbol\n");
+        dlclose(lib);
+        return 1;
+    }
+    if (test_eq_set && !set_string) {
+        fprintf(stderr, "lipc-audio: liblipc.so is missing LipcSetStringProperty\n");
         dlclose(lib);
         return 1;
     }
@@ -157,6 +225,8 @@ int main(int argc, char **argv)
 
     if (test_listening) {
         rc = test_lasp_listening_mode(client, get_string, free_string, set_int);
+    } else if (test_eq_set) {
+        rc = test_lasp_eq_set(client, get_string, free_string, set_string);
     } else if (property_string) {
         rc = get_string(client, properties[index].service, properties[index].name, &string_value);
         if (!rc && string_value) printf("%s=%s rc=0\n", argv[2], string_value);

@@ -88,9 +88,14 @@ void core_run(char *const argv[], char *out, size_t n)
         FakeLipcSetOutputDevice(argv[4][0] == '1' ? "BT##Test" : "SPEAKER##");
         if (n) snprintf(out, n, "Success\n");
     } else if (argv[0] && !strcmp(argv[0], "/system/bin/lipc-set-prop") && argv[1] &&
+               !strcmp(argv[1], "-s") && argv[2] && !strcmp(argv[2], "com.doppler.lasp") && argv[3] &&
+               !strcmp(argv[3], "LASP_CMD_SET_USER_EQ_INFO") && argv[4]) {
+        FakeLipcSetEqJson(argv[4]);
+        if (n) snprintf(out, n, "Success\n");
+    } else if (argv[0] && !strcmp(argv[0], "/system/bin/lipc-set-prop") && argv[1] &&
                !strcmp(argv[1], "-i") && argv[2] && !strcmp(argv[2], "com.doppler.lasp") && argv[3] && argv[4]) {
         if (!strcmp(argv[3], "LASP_CMD_SET_LISTENING_MODE")) FakeLipcSetListeningMode(atoi(argv[4]));
-        else if (!strcmp(argv[3], "LASP_CMD_NOTIFY_ASR_STREAM_STOPPED")) FakeLipcSetListeningMode(0);
+        else if (!strcmp(argv[3], "LASP_CMD_NOTIFY_ASR_STREAM_STOPPED")) FakeLipcStreamStopped();
         if (n) snprintf(out, n, "Success\n");
     } else if (n) snprintf(out, n, "%s", core_run_output);
 }
@@ -148,6 +153,16 @@ static int wait_for_lasp_state(int wanted, int timeout_ms)
     struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
     for (int i = 0; i < timeout_ms; i++) {
         if (FakeLipcGetListeningMode() == wanted) return 1;
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+
+static int wait_for_lasp_events(int count, int timeout_ms)
+{
+    struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
+    for (int i = 0; i < timeout_ms; i++) {
+        if (FakeLipcLaspEventCount() >= count) return 1;
         nanosleep(&pause, NULL);
     }
     return 0;
@@ -318,6 +333,7 @@ static void eq_lipc_tests(void)
 static void afe_lasp_tests(void)
 {
     struct timespec start, end;
+    static const char eq[] = "{\"bands\":[{\"name\":\"BASS\",\"level\":1},{\"name\":\"MIDRANGE\",\"level\":0},{\"name\":\"TREBLE\",\"level\":0}]}";
     FakeLipcReset(); FakeLipcSetDelayMs(150);
     clock_gettime(CLOCK_MONOTONIC, &start);
     afe_listening(1);
@@ -347,6 +363,34 @@ static void afe_lasp_tests(void)
     pthread_mutex_lock(&spawn_lock);
     check(core_run_count == 1, "stream-stopped uses the existing wrapper on the ordered worker");
     pthread_mutex_unlock(&spawn_lock);
+
+    FakeLipcReset(); FakeLipcSetDelayMs(150);
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    afe_eq_set(eq);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    check(elapsed_ms(start, end) < 100, "native EQ setter does not block the core-lock caller");
+    check(wait_for_lasp_events(1, 2000) && FakeLipcStringSetCalls() == 1 && !strcmp(FakeLipcGetEqJson(), eq),
+          "native EQ update is copied into the worker and applied through LIPC");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 0, "successful native EQ setter avoids a subprocess");
+    pthread_mutex_unlock(&spawn_lock);
+
+    FakeLipcReset(); FakeLipcFailStringSet(1);
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    afe_eq_set(eq);
+    check(wait_for_lasp_events(1, 2000) && !strcmp(FakeLipcLaspEventAt(0), "eq-wrapper") &&
+          !strcmp(FakeLipcGetEqJson(), eq), "failed native EQ setter falls back to the stock command");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 1, "EQ fallback completes in the ordered worker");
+    pthread_mutex_unlock(&spawn_lock);
+
+    FakeLipcReset();
+    afe_listening(1); afe_eq_set(eq); afe_stream_stopped(); afe_listening(1);
+    check(wait_for_lasp_events(4, 2000) &&
+          !strcmp(FakeLipcLaspEventAt(0), "listening-on") && !strcmp(FakeLipcLaspEventAt(1), "eq-set") &&
+          !strcmp(FakeLipcLaspEventAt(2), "stream-stopped") && !strcmp(FakeLipcLaspEventAt(3), "listening-on"),
+          "native EQ writes stay ordered with LASP listening and stream-stopped commands");
 }
 #endif
 
