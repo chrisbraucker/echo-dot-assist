@@ -212,6 +212,8 @@ The follow-up `REMINDER` probe used a unique NotificationsV4 token scheduled one
 DisplayD logged alert-object creation and scheduled-time parsing followed by the normal delete handler, but no upcoming-alert task, focus request, or session activation appeared in the captured interval.
 Every sampled frame matched the native-clock baseline byte-for-byte, so this pending reminder produced no immediate matrix indicator in the tested window.
 This agrees with the earlier operator observation that a pending reminder has no indication, but the operator did not visually inspect the LED during this direct probe and the due-time behavior remains untested.
+Static disassembly shows `AlertDisplayManager::addAlert` accepting the reminder object, while `AlertScheduler::scheduleUpcomingAlertTaskLocked` at `0x29a8c` schedules upcoming display tasks only for internal TIMER and ALARM types.
+The REMINDER branch skips that task, and no reminder-specific indicator branch was found in the immediate timer/alarm indicator helper; this matches the live frames but does not rule out indirect property side effects or Puffin, UX-event, or remote reminder behavior.
 The [reminder capture](../../../research/capability-evaluations/display-setalert-reminder-20261219T154427Z/) preserves the probe output, frames, DisplayD log, and before/after state.
 
 ### AddAlerts JSON envelope confirmed with a live probe (2026-12-19)
