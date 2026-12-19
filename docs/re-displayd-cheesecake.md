@@ -300,6 +300,16 @@ The [same-minute validation capture](../../../research/capability-evaluations/di
 This validates a bounded APLT text request and timeout path, but the matrix glyphs were not visually inspected by an operator.
 Symbol rendering, `ExecuteAPLTCommands`, a separate Hassmic publisher, and behavior under competing higher-priority sessions remain untested.
 
+### APLT render from the Hassmic runtime identity (2026-12-19)
+
+The `aplt-smoke-hassmic` host mode launched the same APLT event through the existing `runas` helper as the configured Puffin UID and supplementary groups with strict context selection `u:r:hassmic:s0`.
+Puffin remained stopped, and DisplayD received the event, activated priority-5 session 12 over the clock, then completed the session after the five-second idle timeout.
+The same-minute capture shows all three AW21036 frame buffers change during the render and match their baseline bytes after timeout; the temporary probe and runas binaries were removed afterward.
+The live Magisk policy reports `permissive hassmic` even though global SELinux is Enforcing, so this run proves that the Hassmic runtime identity can exercise the path in the current evaluation image but does not prove enforcing-domain authorization.
+The AIPC publisher still registers as `com.amazon.puffin` and module `0x401`, so a distinct Hassmic publisher identity is not tested.
+The [first Hassmic-context capture](../../../research/capability-evaluations/display-aplt-hassmic-domain-20261219T135159Z/) crossed a displayed minute and is retained as a preliminary run.
+The [same-minute validation capture](../../../research/capability-evaluations/display-aplt-hassmic-domain-validation-20261219T135306Z/) records the exact post-timeout frame restoration.
+
 ### Native time display path recovered (2026-11-30)
 
 The pinned `displayd` contains a native `TimeDisplayService` that reads local time itself and schedules its next frame update at a one-second interval.
