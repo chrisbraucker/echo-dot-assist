@@ -26,6 +26,13 @@ static int property_index(const char *name)
     return -1;
 }
 
+static int valid_bt_address(const char *address)
+{
+    if (!address || strlen(address) != 12) return 0;
+    for (int i = 0; i < 12; i++) if (!isxdigit((unsigned char)address[i])) return 0;
+    return 1;
+}
+
 static int listening_state(void *client, int (*get_string)(void *, const char *, const char *, char **),
                            void (*free_string)(char *), int *state)
 {
@@ -140,6 +147,38 @@ static int test_lasp_eq_set(void *client, int (*get_string)(void *, const char *
     return set_status == 0 && changed_matches && restored ? 0 : 1;
 }
 
+static int test_a2dp_disconnect(void *client, int (*get_string)(void *, const char *, const char *, char **),
+                                void (*free_string)(char *), int (*set_string)(void *, const char *, const char *, const char *),
+                                const char *address)
+{
+    char *before = NULL, *after = NULL;
+    char request[15];
+    int get_before, set_status = -1, get_after = -1, after_speaker = 0;
+    char normalized[13];
+    get_before = get_string(client, "com.doppler.audiod", "OutputDevice", &before);
+    if (get_before || !before) {
+        printf("{\"get_before_status\":%d}\n", get_before);
+        if (before) free_string(before);
+        return 1;
+    }
+    if (strcmp(before, "SPEAKER##")) {
+        printf("{\"refused\":true,\"reason\":\"output_not_on_echo_speaker\"}\n");
+        free_string(before);
+        return 2;
+    }
+    for (int i = 0; i < 12; i++) normalized[i] = (char)tolower((unsigned char)address[i]);
+    normalized[12] = 0;
+    snprintf(request, sizeof request, "0:%s", normalized);
+    set_status = set_string(client, "com.doppler.audiod", "A2DPSourceConnect", request);
+    get_after = get_string(client, "com.doppler.audiod", "OutputDevice", &after);
+    after_speaker = !get_after && after && !strcmp(after, "SPEAKER##");
+    printf("{\"baseline_speaker\":true,\"set_status\":%d,\"get_after_status\":%d,\"after_speaker\":%s}\n",
+           set_status, get_after, after_speaker ? "true" : "false");
+    if (before) free_string(before);
+    if (after) free_string(after);
+    return !set_status && after_speaker ? 0 : 1;
+}
+
 static int parse_value(const char *text, int max, int *value)
 {
     char *end;
@@ -162,27 +201,32 @@ int main(int argc, char **argv)
     int (*set_string)(void *, const char *, const char *, const char *);
     void (*free_string)(char *);
     char *string_value = NULL;
-    int test_listening, test_eq_set, property_string;
+    int test_listening, test_eq_set, test_a2dp, property_string;
     int index, rc, value;
 
     test_listening = argc == 2 && !strcmp(argv[1], "test-lasp-listening-mode");
     test_eq_set = argc == 2 && !strcmp(argv[1], "test-lasp-eq-set");
-    if (!test_listening && !test_eq_set && !((argc == 3 && !strcmp(argv[1], "get")) ||
-                             (argc == 4 && !strcmp(argv[1], "set")))) {
-        fprintf(stderr, "usage: lipc-audio get PROPERTY | set PROPERTY VALUE | test-lasp-listening-mode | test-lasp-eq-set\n");
+    test_a2dp = argc == 3 && !strcmp(argv[1], "test-a2dp-disconnect");
+    if (test_a2dp && !valid_bt_address(argv[2])) {
+        fprintf(stderr, "lipc-audio: test-a2dp-disconnect requires 12 hexadecimal address digits\n");
         return 2;
     }
-    index = test_listening || test_eq_set ? -1 : property_index(argv[2]);
-    if (!test_listening && !test_eq_set && index < 0) {
+    if (!test_listening && !test_eq_set && !test_a2dp && !((argc == 3 && !strcmp(argv[1], "get")) ||
+                             (argc == 4 && !strcmp(argv[1], "set")))) {
+        fprintf(stderr, "usage: lipc-audio get PROPERTY | set PROPERTY VALUE | test-lasp-listening-mode | test-lasp-eq-set | test-a2dp-disconnect 12_HEX_DIGITS\n");
+        return 2;
+    }
+    index = test_listening || test_eq_set || test_a2dp ? -1 : property_index(argv[2]);
+    if (!test_listening && !test_eq_set && !test_a2dp && index < 0) {
         fprintf(stderr, "lipc-audio: unsupported property %s\n", argv[2]);
         return 2;
     }
-    property_string = !test_listening && !test_eq_set && properties[index].string;
-    if (!test_listening && !test_eq_set && !strcmp(argv[1], "set") && !properties[index].writable) {
+    property_string = !test_listening && !test_eq_set && !test_a2dp && properties[index].string;
+    if (!test_listening && !test_eq_set && !test_a2dp && !strcmp(argv[1], "set") && !properties[index].writable) {
         fprintf(stderr, "lipc-audio: %s is read-only in this diagnostic\n", argv[2]);
         return 2;
     }
-    if (!test_listening && !test_eq_set && !strcmp(argv[1], "set") &&
+    if (!test_listening && !test_eq_set && !test_a2dp && !strcmp(argv[1], "set") &&
         (property_string || parse_value(argv[3], properties[index].max, &value) || value < properties[index].min)) {
         fprintf(stderr, "lipc-audio: %s accepts integer values from %d to %d\n",
                 argv[2], properties[index].min, properties[index].max);
@@ -206,12 +250,12 @@ int main(int argc, char **argv)
         dlclose(lib);
         return 1;
     }
-    if ((property_string || test_listening || test_eq_set) && (!get_string || !free_string)) {
+    if ((property_string || test_listening || test_eq_set || test_a2dp) && (!get_string || !free_string)) {
         fprintf(stderr, "lipc-audio: liblipc.so is missing a required string-property symbol\n");
         dlclose(lib);
         return 1;
     }
-    if (test_eq_set && !set_string) {
+    if ((test_eq_set || test_a2dp) && !set_string) {
         fprintf(stderr, "lipc-audio: liblipc.so is missing LipcSetStringProperty\n");
         dlclose(lib);
         return 1;
@@ -227,6 +271,8 @@ int main(int argc, char **argv)
         rc = test_lasp_listening_mode(client, get_string, free_string, set_int);
     } else if (test_eq_set) {
         rc = test_lasp_eq_set(client, get_string, free_string, set_string);
+    } else if (test_a2dp) {
+        rc = test_a2dp_disconnect(client, get_string, free_string, set_string, argv[2]);
     } else if (property_string) {
         rc = get_string(client, properties[index].service, properties[index].name, &string_value);
         if (!rc && string_value) printf("%s=%s rc=0\n", argv[2], string_value);

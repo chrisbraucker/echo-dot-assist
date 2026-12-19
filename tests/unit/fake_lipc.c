@@ -195,6 +195,9 @@ int LipcSetStringProperty(void *client, const char *service, const char *propert
     if (!strcmp(service, "com.doppler.lasp") && !strcmp(property, "LASP_CMD_SET_USER_EQ_INFO") && value && strlen(value) < sizeof eq_json) {
         snprintf(eq_json, sizeof eq_json, "%s", value);
         record_lasp_event("eq-set");
+    } else if (!strcmp(service, "com.doppler.audiod") && !strcmp(property, "A2DPSourceConnect") &&
+               value && !strncmp(value, "0:", 2) && strlen(value) == 14) {
+        snprintf(output_device, sizeof output_device, "%s", "SPEAKER##");
     } else {
         pthread_mutex_unlock(&lock);
         return -1;

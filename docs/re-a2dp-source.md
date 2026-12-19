@@ -87,7 +87,7 @@ mixer; the route there is AudioPolicy's device connection state (`media.audio_po
 `docs/re-checkers.md` "Bluetooth speaker"). btout.c's sockets and encoder are shared; the backends (`audio.h`
 `audio_a2dp_*`) hold the route. No AIPC there.
 
-## Cheesecake 8349 LIPC getter
+## Cheesecake 8349 LIPC getter and setter probe
 
 The locally retained Cheesecake 8349 `system/lib/liblipc.so` exports `LipcGetStringProperty`, `LipcSetStringProperty`,
 and `LipcFreeString`.
@@ -97,7 +97,14 @@ ARM disassembly confirms the getter's fourth argument is `char **`, and its retu
 diagnostic image under an enforcing Hassmic SELinux context, matching `lipc-get-prop` exactly.
 Hassmic now uses this getter for Cheesecake route polling and startup route recovery, with the stock CLI getter as a
 fallback.
-The `A2DPSourceConnect` setter remains on the stock CLI until a connected Bluetooth sink can validate the actual route
-transition through the direct string setter.
+The retained 8349 `libaudioCtrl.so` contains the `A2DPSourceConnect` string and exports `LipcSetStrProp`, while
+`libacehal_bt.so` exports `acebthal_a2dp_src_co_set_conn_state` and imports `LipcSetStringProperty`.
+`lipc-probe -v com.doppler.audiod` reports `A2DPSourceConnect` as a writable string property.
+The native helper sent a redundant `0:<paired-address>` request with `OutputDevice=SPEAKER##` and `btmanagerd` running;
+`LipcSetStringProperty` returned 0 and both native and CLI getters still reported `SPEAKER##` under enforcing Hassmic.
+This verifies the Cheesecake 8349 setter entry point and the idempotent speaker-route case, but it does not exercise a
+connected-sink transition, `BT##<name>` event, or audio playback.
+The Hassmic route setter remains on the stock CLI until a connected Bluetooth sink validates the direct transition;
+the 8349 Mixer performs AIPC device-name lookup as part of this property path, so `btmanagerd` must stay available.
 Do not treat `0:000000000000` as a no-op: even a redundant disconnect enters the Mixer route handler and may perform
 Bluetooth AIPC name lookup.
