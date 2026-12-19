@@ -157,6 +157,10 @@ Arrays larger than two, unknown fields, and whether a batch is applied atomicall
 
 The static alert-type parser at `0x1c414` maps `TIMER`, `ALARM`, and `REMINDER` to internal values 1, 2, and 3, and its unknown-type branch rejects other values.
 `AlertScheduler::scheduleUpcomingAlertTaskLocked` explicitly declines types other than `TIMER` and `ALARM` for its upcoming-alert notification task.
+The 8349 call path is `SetAlert` dispatch at `0x4c658` → `AlertDisplayManager::addAlert` at `0x257a4` → `scheduleUpcomingAlertTaskLocked` at `0x29a8c`.
+The scheduler deduplicates tasks by token and creates a `ScheduledExecutor` task whose callback reaches `handleUpcomingAlertLocked` at `0x2a508`; that callback updates the active alarm count only for ALARM, then invokes its stored client callback for upcoming-alert presentation.
+`haltUpcomingAlertTaskLocked` at `0x2a268` is the scheduler's stop path, while `DeleteAlert` is dispatched separately at `0x4c838` to `AlertDisplayManager::handleDeleteAlert`.
+No expiry or session-completion callback was identified in this scheduler path, consistent with the live TIMER session remaining active about 29.9 seconds after its scheduled time until explicit `DeleteAlert`; this does not exclude other expiry logic elsewhere in DisplayD.
 The time parser at `0x1c5c8` contains this anchored timestamp pattern:
 
 ```text
