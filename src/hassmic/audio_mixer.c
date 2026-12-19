@@ -5,6 +5,7 @@
 #include "core.h"
 #include "logread.h"
 #include <math.h>
+#include <ctype.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -313,6 +314,7 @@ static atomic_flag vol_lipc_warned = ATOMIC_FLAG_INIT;
 static atomic_flag vol_event_warned = ATOMIC_FLAG_INIT;
 static atomic_int vol_event_dirty;
 static atomic_flag route_lipc_warned = ATOMIC_FLAG_INIT;
+static atomic_flag route_set_lipc_warned = ATOMIC_FLAG_INIT;
 static atomic_flag eq_lipc_warned = ATOMIC_FLAG_INIT;
 
 static void vol_lipc_load(void)
@@ -348,6 +350,12 @@ static void route_lipc_warn(int status)
 {
     if (!atomic_flag_test_and_set(&route_lipc_warned))
         fprintf(stderr, "audio: native LIPC OutputDevice getter failed (%d); using the stock lipc CLI\n", status);
+}
+
+static void route_set_lipc_warn(int status)
+{
+    if (!atomic_flag_test_and_set(&route_set_lipc_warned))
+        fprintf(stderr, "audio: native LIPC A2DPSourceConnect setter failed (%d); using the stock lipc CLI\n", status);
 }
 
 static int lipc_int_call(const char *service, const char *property, int write, int *value)
@@ -562,22 +570,116 @@ void vol_write(enum vol which, int v)
 /* LASP LIPC properties use the native client where validated, with stock-tool fallbacks (FINDINGS.md "Listening mode"). */
 #if defined(NATIVE_AUDIO_LIPC)
 /* One FIFO avoids blocking main.c's core-lock-held caller and keeps LASP state and EQ writes ordered. */
-enum afe_lasp_operation { AFE_LASP_SET_LISTENING, AFE_LASP_STREAM_STOPPED, AFE_LASP_SET_EQ };
-struct afe_lasp_request { struct afe_lasp_request *next; enum afe_lasp_operation operation; int value; char *text; };
+enum afe_lasp_operation { AFE_LASP_SET_LISTENING, AFE_LASP_STREAM_STOPPED, AFE_LASP_SET_EQ, AFE_LASP_ARBITRATION };
+struct afe_lasp_request {
+    struct afe_lasp_request *next;
+    enum afe_lasp_operation operation;
+    int value, synchronous, done, result, attempted;
+    char *text, *output;
+    size_t output_size;
+    pthread_cond_t done_cv;
+};
 static pthread_mutex_t afe_lasp_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t afe_lasp_cv = PTHREAD_COND_INITIALIZER;
 static pthread_once_t afe_lasp_once = PTHREAD_ONCE_INIT;
 static struct afe_lasp_request *afe_lasp_head, *afe_lasp_tail;
 static int afe_lasp_worker_ready;
 static atomic_flag afe_lasp_warned = ATOMIC_FLAG_INIT;
+static atomic_flag afe_arbitration_warned = ATOMIC_FLAG_INIT;
 
-static void afe_lasp_run(const struct afe_lasp_request *request)
+static int afe_arbitration_json_number(const char *json, const char *key)
+{
+    const char *p, *end;
+    char *tail;
+    double value;
+    if (!json || !key) return 0;
+    end = json + strlen(json);
+    p = strstr(json, key);
+    if (!p || p >= end || !(p = strchr(p, ':')) || p >= end) return 0;
+    p++;
+    while (isspace((unsigned char)*p)) p++;
+    value = strtod(p, &tail);
+    if (tail == p || tail > end || !isfinite(value) || value < 0) return 0;
+    while (isspace((unsigned char)*tail)) tail++;
+    return *tail == ',' || *tail == '}';
+}
+
+static int afe_arbitration_json_valid(const char *json)
+{
+    const char *end;
+    if (!json || json[0] != '{') return 0;
+    end = json + strlen(json);
+    while (end > json && isspace((unsigned char)end[-1])) end--;
+    if (end == json || end[-1] != '}') return 0;
+    return afe_arbitration_json_number(json, "\"voiceEnergy\"") &&
+           afe_arbitration_json_number(json, "\"ambientEnergy\"");
+}
+
+/* 1 = valid JSON, 0 = attempted getter failed or returned unusable data, -1 = native setup unavailable,
+ * -2 = metadata setter failed before the side-effectful getter was attempted. */
+static int afe_lasp_arbitration_native(struct afe_lasp_request *request)
+{
+    void *client;
+    char *value = NULL;
+    int status;
+    size_t length;
+    pthread_once(&vol_lipc_once, vol_lipc_load);
+    if (!vol_lipc_open || !vol_lipc_close || !vol_lipc_set_string || !vol_lipc_get_string || !vol_lipc_free_string)
+        return -1; /* No getter has run: the worker may safely use the stock wrapper. */
+    client = vol_lipc_open();
+    if (!client) return -1;
+    status = vol_lipc_set_string(client, "com.doppler.lasp", "LASP_CMD_SET_WAKEWORD_METADATA", request->text);
+    if (status) {
+        vol_lipc_close(client);
+        return -2; /* Metadata is idempotent and the side-effectful getter has not been called. */
+    }
+    request->attempted = 1; /* A failed LIPC getter can still have started AFE diagnostics. */
+    status = vol_lipc_get_string(client, "com.doppler.lasp", "LASP_CMD_REQUEST_ARBITRATION_JSON", &value);
+    if (!status && value && request->output && request->output_size) {
+        length = strlen(value);
+        if (length < request->output_size) {
+            memcpy(request->output, value, length + 1);
+            status = afe_arbitration_json_valid(request->output) ? 0 : -1;
+        } else {
+            request->output[0] = 0;
+            status = -1;
+        }
+    } else status = -1;
+    if (value) vol_lipc_free_string(value);
+    vol_lipc_close(client);
+    if (status && !atomic_flag_test_and_set(&afe_arbitration_warned))
+        fprintf(stderr, "audio: native LASP arbitration getter failed or returned unusable JSON; stream cleanup remains queued\n");
+    if (status)
+        LOGT(LOG_REQUESTS, "LASP arbitration: native getter failed or returned unusable JSON; cleanup will be sent, no CLI retry\n");
+    return status ? 0 : 1;
+}
+
+static int afe_lasp_arbitration_stock(struct afe_lasp_request *request)
+{
+    char cmd[400];
+    char *argv[] = { "/system/bin/sh", "-c", cmd, NULL };
+    int length;
+    if (!request->output || !request->output_size) return 0;
+    request->output[0] = 0;
+    length = snprintf(cmd, sizeof cmd, "/system/bin/lipc-set-prop -s com.doppler.lasp LASP_CMD_SET_WAKEWORD_METADATA '%s' && "
+                      "/system/bin/lipc-get-prop -s com.doppler.lasp LASP_CMD_REQUEST_ARBITRATION_JSON", request->text);
+    if (length < 0 || (size_t)length >= sizeof cmd) return 0;
+    request->attempted = 1; /* Do not retry this side-effectful getter after it is dispatched. */
+    core_run(argv, request->output, request->output_size);
+    return afe_arbitration_json_valid(request->output);
+}
+
+static void afe_lasp_run(struct afe_lasp_request *request)
 {
     char value[8], out[1024] = "";
     char *argv[6];
     if (request->operation == AFE_LASP_SET_LISTENING) {
         int set_value = request->value;
-        if (!lipc_int_call("com.doppler.lasp", "LASP_CMD_SET_LISTENING_MODE", 1, &set_value)) return;
+        if (!lipc_int_call("com.doppler.lasp", "LASP_CMD_SET_LISTENING_MODE", 1, &set_value)) {
+            LOGT(LOG_REQUESTS, "LASP listening: native LIPC setter succeeded (%d)\n", request->value);
+            return;
+        }
+        LOGT(LOG_REQUESTS, "LASP listening: native setter failed; dispatching lipc CLI fallback\n");
         if (!atomic_flag_test_and_set(&afe_lasp_warned))
             fprintf(stderr, "audio: native LIPC LASP setter failed; using lipc-set-prop\n");
         snprintf(value, sizeof value, "%d", request->value);
@@ -585,18 +687,50 @@ static void afe_lasp_run(const struct afe_lasp_request *request)
         argv[2] = "com.doppler.lasp"; argv[3] = "LASP_CMD_SET_LISTENING_MODE";
         argv[4] = value; argv[5] = NULL;
     } else if (request->operation == AFE_LASP_SET_EQ) {
-        if (!lipc_string_set_call("com.doppler.lasp", "LASP_CMD_SET_USER_EQ_INFO", request->text)) return;
+        if (!lipc_string_set_call("com.doppler.lasp", "LASP_CMD_SET_USER_EQ_INFO", request->text)) {
+            LOGT(LOG_REQUESTS, "LASP user EQ: native LIPC setter succeeded\n");
+            return;
+        }
+        LOGT(LOG_REQUESTS, "LASP user EQ: native setter failed; dispatching lipc CLI fallback\n");
         if (!atomic_flag_test_and_set(&afe_lasp_warned))
             fprintf(stderr, "audio: native LIPC LASP setter failed; using lipc-set-prop\n");
         argv[0] = "/system/bin/lipc-set-prop"; argv[1] = "-s";
         argv[2] = "com.doppler.lasp"; argv[3] = "LASP_CMD_SET_USER_EQ_INFO";
         argv[4] = request->text; argv[5] = NULL;
-    } else {
+    } else if (request->operation == AFE_LASP_STREAM_STOPPED) {
+        int set_value = request->value;
+        snprintf(value, sizeof value, "%d", request->value);
+        if (!lipc_int_call("com.doppler.lasp", "LASP_CMD_NOTIFY_ASR_STREAM_STOPPED", 1, &set_value)) {
+            LOGT(LOG_REQUESTS, "LASP stream-stopped: native LIPC setter succeeded\n");
+            return;
+        }
+        LOGT(LOG_REQUESTS, "LASP stream-stopped: native setter failed; dispatching lipc CLI fallback\n");
+        if (!atomic_flag_test_and_set(&afe_lasp_warned))
+            fprintf(stderr, "audio: native LIPC LASP stream-stopped setter failed; using lipc-set-prop\n");
         argv[0] = "/system/bin/lipc-set-prop"; argv[1] = "-i";
         argv[2] = "com.doppler.lasp"; argv[3] = "LASP_CMD_NOTIFY_ASR_STREAM_STOPPED";
-        argv[4] = "1"; argv[5] = NULL;
+        argv[4] = value; argv[5] = NULL;
+    } else {
+        int result = afe_lasp_arbitration_native(request);
+        if (result < 0) {
+            LOGT(LOG_REQUESTS, result == -2 ?
+                 "LASP arbitration: native metadata setter failed before getter; dispatching CLI sequence\n" :
+                 "LASP arbitration: native LIPC unavailable before getter; dispatching CLI sequence\n");
+            if (!atomic_flag_test_and_set(&afe_arbitration_warned))
+                fprintf(stderr, "audio: native LASP arbitration setup failed before getter; using lipc CLI sequence\n");
+            result = afe_lasp_arbitration_stock(request);
+            LOGT(LOG_REQUESTS, "LASP arbitration: stock CLI sequence %s\n", result ? "returned valid data" : "returned unusable data");
+        } else if (result) {
+            LOGT(LOG_REQUESTS, "LASP arbitration: native metadata and getter succeeded\n");
+        }
+        request->result = result;
+        return;
     }
     core_run(argv, out, sizeof out);
+    LOGT(LOG_REQUESTS, "LASP %s: CLI fallback %s\n",
+         request->operation == AFE_LASP_SET_LISTENING ? "listening" :
+         request->operation == AFE_LASP_SET_EQ ? "user EQ" : "stream-stopped",
+         strstr(out, "Success") ? "reported success" : "returned no success text");
 }
 
 static void *afe_lasp_worker(void *arg)
@@ -611,8 +745,15 @@ static void *afe_lasp_worker(void *arg)
         if (!afe_lasp_head) afe_lasp_tail = NULL;
         pthread_mutex_unlock(&afe_lasp_mu);
         afe_lasp_run(request);
-        free(request->text);
-        free(request);
+        if (request->synchronous) {
+            pthread_mutex_lock(&afe_lasp_mu);
+            request->done = 1;
+            pthread_cond_signal(&request->done_cv);
+            pthread_mutex_unlock(&afe_lasp_mu);
+        } else {
+            free(request->text);
+            free(request);
+        }
     }
     return NULL;
 }
@@ -628,7 +769,7 @@ static void afe_lasp_worker_start(void)
 
 static void afe_lasp_enqueue(enum afe_lasp_operation operation, int value, const char *text, char *const fallback[])
 {
-    struct afe_lasp_request *request = malloc(sizeof *request);
+    struct afe_lasp_request *request = calloc(1, sizeof *request);
     if (request && text) request->text = strdup(text);
     else if (request) request->text = NULL;
     if (request && text && !request->text) { free(request); request = NULL; }
@@ -655,6 +796,34 @@ static void afe_lasp_enqueue(enum afe_lasp_operation operation, int value, const
     pthread_cond_signal(&afe_lasp_cv);
     pthread_mutex_unlock(&afe_lasp_mu);
 }
+
+static int afe_lasp_arbitration_enqueue(const char *metadata, char *json, size_t size, int *attempted)
+{
+    /* Stack storage is safe because this synchronous caller waits until the worker has finished with the request. */
+    struct afe_lasp_request request = { .operation = AFE_LASP_ARBITRATION, .synchronous = 1, .text = (char *)metadata,
+                                        .output = json, .output_size = size };
+    if (pthread_cond_init(&request.done_cv, NULL)) return 0;
+    if (json && size) json[0] = 0;
+    pthread_once(&afe_lasp_once, afe_lasp_worker_start);
+    if (!afe_lasp_worker_ready) {
+        /* No FIFO worker exists, so the established synchronous wrapper is the only usable path. */
+        int result = afe_lasp_arbitration_stock(&request);
+        if (attempted) *attempted = request.attempted;
+        pthread_cond_destroy(&request.done_cv);
+        return result;
+    }
+    pthread_mutex_lock(&afe_lasp_mu);
+    if (afe_lasp_tail) afe_lasp_tail->next = &request;
+    else afe_lasp_head = &request;
+    afe_lasp_tail = &request;
+    pthread_cond_signal(&afe_lasp_cv);
+    while (!request.done) pthread_cond_wait(&request.done_cv, &afe_lasp_mu);
+    int result = request.result;
+    if (attempted) *attempted = request.attempted;
+    pthread_mutex_unlock(&afe_lasp_mu);
+    pthread_cond_destroy(&request.done_cv);
+    return result;
+}
 #endif
 
 void afe_listening(int on)
@@ -677,16 +846,25 @@ void afe_stream_stopped(void)
 #endif
 }
 
-/* both tools in one shell: 150 ms on the device */
-int afe_arbitration(long ts, long te, char *json, size_t n)
+/* Wakeword arbitration is synchronous only on afe_thread and shares the LASP FIFO with its asynchronous state writes. */
+int afe_arbitration(long ts, long te, char *json, size_t n, int *attempted)
 {
+    char metadata[128];
+    if (attempted) *attempted = 0;
+    if (!json || !n) return 0;
+    json[0] = 0;
+    snprintf(metadata, sizeof metadata, "{\"timestamp_before_ww_start\":%ld,\"timestamp_before_ww_end\":%ld}", ts, te);
+#if defined(NATIVE_AUDIO_LIPC)
+    return afe_lasp_arbitration_enqueue(metadata, json, n, attempted);
+#else
     char cmd[400];
-    snprintf(cmd, sizeof cmd, "/system/bin/lipc-set-prop -s com.doppler.lasp LASP_CMD_SET_WAKEWORD_METADATA "
-             "'{\"timestamp_before_ww_start\":%ld,\"timestamp_before_ww_end\":%ld}' && "
-             "/system/bin/lipc-get-prop -s com.doppler.lasp LASP_CMD_REQUEST_ARBITRATION_JSON", ts, te);
+    snprintf(cmd, sizeof cmd, "/system/bin/lipc-set-prop -s com.doppler.lasp LASP_CMD_SET_WAKEWORD_METADATA '%s' && "
+             "/system/bin/lipc-get-prop -s com.doppler.lasp LASP_CMD_REQUEST_ARBITRATION_JSON", metadata);
     char *argv[] = { "/system/bin/sh", "-c", cmd, NULL };
+    if (attempted) *attempted = 1;
     core_run(argv, json, n);
     return json[0] != 0;
+#endif
 }
 
 int afe_eq_get(char *json, size_t n)
@@ -742,7 +920,12 @@ int audio_a2dp_route(int on, uint64_t addr, const char *name)
     snprintf(v, sizeof v, "%d:%012llx", on, (unsigned long long)addr);     /* exactly 12 digits: the mixer copies 6 bytes */
     char *set[] = { "/system/bin/lipc-set-prop", "-s", "com.doppler.audiod", "A2DPSourceConnect", v, NULL };
     long long t = mono_us();
+#if defined(NATIVE_AUDIO_LIPC)
+    int status = lipc_string_set_call("com.doppler.audiod", "A2DPSourceConnect", v);
+    if (status) { route_set_lipc_warn(status); core_run(set, out, sizeof out); }
+#else
     core_run(set, out, sizeof out);
+#endif
     /* the mixer's playback thread switches a moment later.  Asked once at least (the line below logs its answer), then
      * until 5 s from the start of the set: a lipc that hangs takes core_run's 20 s each time */
     for (int i = 0; i < 20 && (i == 0 || mono_us() - t < 5000000); i++) {

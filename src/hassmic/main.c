@@ -2155,10 +2155,11 @@ static double ring_power(uint64_t a, uint64_t b)    /* mean square over samples 
  * utterance state and starts its diagnostics (FINDINGS.md "Listening mode"): afe_done() ends both.  0: not available. */
 static int afe_score(long ts, long te, int *score)  /* afe_thread */
 {
-    char buf[512]; const char *v, *a; long long t0 = mono_ms();
-    if (!afe_arbitration(ts, te, buf, sizeof buf)) return 0;
+    char buf[512]; const char *v, *a; int attempted = 0; long long t0 = mono_ms();
+    int available = afe_arbitration(ts, te, buf, sizeof buf, &attempted);
+    if (attempted) atomic_store(&afe_asked, 1);
+    if (!available) return 0;
     if (!(v = strstr(buf, "\"voiceEnergy\":")) || !(a = strstr(buf, "\"ambientEnergy\":"))) return 0;
-    atomic_store(&afe_asked, 1);
     double voice = atof(strchr(v, ':') + 1), ambient = atof(strchr(a, ':') + 1);
     *score = (int)lround(1000 * log10((voice + 1) / (ambient + 1)));
     LOGT(LOG_REQUESTS, "wake: front end: voice energy %.0f, ambient %.0f (%lld ms)\n", voice, ambient, mono_ms() - t0);

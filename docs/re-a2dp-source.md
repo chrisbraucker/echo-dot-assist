@@ -104,7 +104,20 @@ The native helper sent a redundant `0:<paired-address>` request with `OutputDevi
 `LipcSetStringProperty` returned 0 and both native and CLI getters still reported `SPEAKER##` under enforcing Hassmic.
 This verifies the Cheesecake 8349 setter entry point and the idempotent speaker-route case, but it does not exercise a
 connected-sink transition, `BT##<name>` event, or audio playback.
-The Hassmic route setter remains on the stock CLI until a connected Bluetooth sink validates the direct transition;
-the 8349 Mixer performs AIPC device-name lookup as part of this property path, so `btmanagerd` must stay available.
+Hassmic now uses native `LipcSetStringProperty` for `A2DPSourceConnect` on Cheesecake and falls back to the stock CLI
+if the native setter fails, while retaining native `OutputDevice` polling and the existing CLI getter fallback.
+Host tests cover exact connect/disconnect request formatting, native success without a subprocess, fallback on native
+failure, and route readback/reset behavior.
+The direct connected-sink transition remains unverified because no identified active speaker was available during the
+probe; the 8349 Mixer performs an AIPC device-name lookup as part of this property path, so `btmanagerd` must stay
+available.
+The 2026-12-19 on-device smoke capture at `research/audio-policy-captures/audio-policy-20261219T220416.140884Z/`
+also passed the native disconnect helper under Enforcing Hassmic SELinux with `SPEAKER##` before and after the write.
+It used an unpaired test address, so it only confirms the idempotent disconnect path; policy restoration and helper
+cleanup both succeeded.
+The capture contains 26 repeated AVC lines denying `getattr` on a same-domain `unix_stream_socket` to the short-lived
+diagnostic helper, even though its LIPC reads and setter succeeded.
+This is not evidence that production Hassmic's route path is blocked, and no policy relaxation is indicated without a
+production-path failure tied to the same denial.
 Do not treat `0:000000000000` as a no-op: even a redundant disconnect enters the Mixer route handler and may perform
 Bluetooth AIPC name lookup.

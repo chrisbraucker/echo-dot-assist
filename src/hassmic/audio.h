@@ -116,11 +116,12 @@ int  audio_volume_event_pending(void);
 
 /* Amazon's front end (the mixer's libasp on the Dots, the audio HAL's on Android; main.c listening() and afe_score()).
  * afe_listening: its utterance flag, which holds the cancellers still while a command is spoken (FINDINGS.md "Listening
- * mode"); afe_arbitration: the wake word's place on its clock (ms), then its energies as JSON into json (1 = got them);
+ * mode"); afe_arbitration: the wake word's place on its clock (ms), then its energies as JSON into json (1 = valid data);
  * afe_stream_stopped: the end of a command, which also ends the diagnostics that reading the energies starts.  Nothing
- * on the PC. */
+ * on the PC. `attempted` is set once the side-effectful arbitration getter is dispatched, even if its reply is invalid,
+ * so main.c can still call `afe_done()` and stop AFE diagnostics. */
 void afe_listening(int on);
-int  afe_arbitration(long ts, long te, char *json, size_t n);
+int  afe_arbitration(long ts, long te, char *json, size_t n, int *attempted);
 void afe_stream_stopped(void);
 /* Its user equalizer, {"bands":[{"name":"BASS","level":n},..]} both ways (main.c core_eq): get = 1 when json got one */
 int  afe_eq_get(char *json, size_t n);

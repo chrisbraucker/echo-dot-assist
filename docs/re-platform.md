@@ -179,6 +179,12 @@ lipc-send-event com.amazon.puffin set_animation -s active-talking
   ```
   Levels are whole dB, clamped to -6..+6; the mixer stores them in `/data/misc/audio/audioCtrl.cfg`. `lipc-probe -v
   com.doppler.lasp` lists the other `LASP_CMD_*` properties (ultrasound, crossover, volume curve, debug info).
+- Cheesecake's wake arbitration now uses the same service through liblipc: set the micAsr-derived metadata string, then
+  read the arbitration JSON once, and send stream-stopped through the integer setter when the command ends. These calls
+  share the LASP FIFO with listening-mode and EQ writes, preserving their order without blocking the core-lock caller.
+  The getter starts AFE diagnostics even on a failed or malformed reply, so Hassmic records an attempted call and still
+  sends cleanup; it never repeats that getter through a CLI fallback. See [FINDINGS.md](FINDINGS.md#listening-mode) for
+  the property details and failure behavior.
 - Properties and ranges, from the tools' help text:
 
 | Property | Values |

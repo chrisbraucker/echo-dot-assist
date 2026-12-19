@@ -289,19 +289,31 @@ static void route_tests(void)
     pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
     audio_a2dp_reset();
     pthread_mutex_lock(&spawn_lock);
-    check(core_run_count == 1 && !strcmp(FakeLipcGetOutputDevice(), "SPEAKER##") && FakeLipcStringGetCalls() == 2,
-          "reset keeps the stock route setter and verifies it through native LIPC");
+    check(core_run_count == 0 && !strcmp(FakeLipcGetOutputDevice(), "SPEAKER##") && FakeLipcStringGetCalls() == 2 &&
+          FakeLipcStringSetCalls() == 1 && !strcmp(FakeLipcA2dpRequest(), "0:000000000000"),
+          "reset disconnects through native LIPC and verifies the Echo route");
     pthread_mutex_unlock(&spawn_lock);
 
     FakeLipcReset();
     pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
     audio_a2dp_route(1, 0x001122334455ULL, "Test");
     pthread_mutex_lock(&spawn_lock);
-    check(core_run_count == 1 && !strcmp(FakeLipcGetOutputDevice(), "BT##Test") && FakeLipcStringGetCalls() == 1,
-          "route connect polls OutputDevice through native LIPC after the stock setter");
+    check(core_run_count == 0 && !strcmp(FakeLipcGetOutputDevice(), "BT##Test") && FakeLipcStringGetCalls() == 1 &&
+          FakeLipcStringSetCalls() == 1 && !strcmp(FakeLipcA2dpRequest(), "1:001122334455"),
+          "route connect uses native LIPC and polls OutputDevice");
     pthread_mutex_unlock(&spawn_lock);
     audio_a2dp_route(0, 0x001122334455ULL, "Test");
-    check(!strcmp(FakeLipcGetOutputDevice(), "SPEAKER##"), "route disconnect still returns to the Echo speaker");
+    check(!strcmp(FakeLipcGetOutputDevice(), "SPEAKER##") && !strcmp(FakeLipcA2dpRequest(), "0:001122334455"),
+          "native route disconnect returns to the Echo speaker");
+
+    FakeLipcReset(); FakeLipcFailStringSet(1);
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    audio_a2dp_route(1, 0x001122334455ULL, "Test");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 1 && FakeLipcStringSetCalls() == 1 &&
+          !strcmp(FakeLipcGetOutputDevice(), "BT##Test"),
+          "failed native route setter falls back to one stock CLI call");
+    pthread_mutex_unlock(&spawn_lock);
 
     FakeLipcReset(); FakeLipcFailStringGet(1);
     snprintf(core_run_output, sizeof core_run_output, "SPEAKER##\n");
@@ -382,10 +394,10 @@ static void afe_lasp_tests(void)
     FakeLipcReset();
     pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
     afe_listening(1); afe_stream_stopped(); afe_listening(1);
-    check(wait_for_lasp_set_calls(2, 2000) && FakeLipcGetListeningMode() == 1,
-          "stream-stopped wrapper stays ordered between native listening commands");
+    check(wait_for_lasp_set_calls(3, 2000) && FakeLipcGetListeningMode() == 1,
+          "native stream-stopped stays ordered between native listening commands");
     pthread_mutex_lock(&spawn_lock);
-    check(core_run_count == 1, "stream-stopped uses the existing wrapper on the ordered worker");
+    check(core_run_count == 0, "native stream-stopped avoids the stock CLI on success");
     pthread_mutex_unlock(&spawn_lock);
 
     FakeLipcReset(); FakeLipcSetDelayMs(150);
@@ -415,6 +427,74 @@ static void afe_lasp_tests(void)
           !strcmp(FakeLipcLaspEventAt(0), "listening-on") && !strcmp(FakeLipcLaspEventAt(1), "eq-set") &&
           !strcmp(FakeLipcLaspEventAt(2), "stream-stopped") && !strcmp(FakeLipcLaspEventAt(3), "listening-on"),
           "native EQ writes stay ordered with LASP listening and stream-stopped commands");
+
+    FakeLipcReset();
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    afe_listening(1); afe_eq_set(eq);
+    char arbitration[512]; int attempted = 0;
+    int got = afe_arbitration(1234, 1456, arbitration, sizeof arbitration, &attempted);
+    check(got && attempted && strstr(arbitration, "\"voiceEnergy\":8717") &&
+          !strcmp(FakeLipcGetWakewordMetadata(), "{\"timestamp_before_ww_start\":1234,\"timestamp_before_ww_end\":1456}"),
+          "native wake arbitration sets exact mic-clock metadata and returns the bounded JSON reply");
+    afe_stream_stopped(); afe_listening(1);
+    check(wait_for_lasp_events(6, 2000) &&
+          !strcmp(FakeLipcLaspEventAt(0), "listening-on") && !strcmp(FakeLipcLaspEventAt(1), "eq-set") &&
+          !strcmp(FakeLipcLaspEventAt(2), "metadata-set") && !strcmp(FakeLipcLaspEventAt(3), "arbitration-get") &&
+          !strcmp(FakeLipcLaspEventAt(4), "stream-stopped") && !strcmp(FakeLipcLaspEventAt(5), "listening-on"),
+          "metadata, side-effectful arbitration, stream cleanup and listening transitions retain FIFO order");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 0 && FakeLipcArbitrationGetCalls() == 1,
+          "native arbitration path avoids subprocesses and calls the side-effectful getter once");
+    pthread_mutex_unlock(&spawn_lock);
+
+    FakeLipcReset(); FakeLipcFailArbitrationGet(1);
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    attempted = 0;
+    check(!afe_arbitration(2000, 2200, arbitration, sizeof arbitration, &attempted) && attempted &&
+          FakeLipcGetListeningMode() == 1 && FakeLipcArbitrationGetCalls() == 1,
+          "failed arbitration getter still reports that its side effect may have started diagnostics");
+    if (attempted) afe_stream_stopped(); /* main.c does this even when the response is unusable */
+    check(wait_for_lasp_events(3, 2000) && !strcmp(FakeLipcLaspEventAt(2), "stream-stopped") &&
+          FakeLipcGetListeningMode() == 0,
+          "getter error still queues stream-stopped cleanup");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 0 && FakeLipcArbitrationGetCalls() == 1,
+          "failed side-effectful getter is never retried through the CLI");
+    pthread_mutex_unlock(&spawn_lock);
+
+    const char *bad_replies[] = { "not-json", "{\"voiceEnergy\":7junk,\"ambientEnergy\":2}", "{\"voiceEnergy\":7}",
+                                  "{\"voiceEnergy\":-1,\"ambientEnergy\":2}" };
+    for (size_t i = 0; i < sizeof bad_replies / sizeof bad_replies[0]; i++) {
+        FakeLipcReset(); FakeLipcSetArbitrationJson(bad_replies[i]);
+        attempted = 0;
+        check(!afe_arbitration(3000, 3200, arbitration, sizeof arbitration, &attempted) && attempted,
+              i == 2 ? "missing arbitration field is rejected after the getter was attempted" :
+                  "malformed arbitration JSON is rejected after the getter was attempted");
+        if (attempted) afe_stream_stopped();
+        check(wait_for_lasp_events(3, 2000) && FakeLipcGetListeningMode() == 0 &&
+              !strcmp(FakeLipcLaspEventAt(2), "stream-stopped"),
+              "malformed arbitration result still receives cleanup");
+    }
+
+    FakeLipcReset();
+    char tiny[8]; attempted = 0;
+    check(!afe_arbitration(4000, 4200, tiny, sizeof tiny, &attempted) && attempted && !tiny[0] &&
+          FakeLipcArbitrationGetCalls() == 1,
+          "oversized arbitration reply is rejected, cleared and not fetched a second time");
+    if (attempted) afe_stream_stopped();
+    check(wait_for_lasp_events(3, 2000) && FakeLipcGetListeningMode() == 0,
+          "oversized arbitration reply still receives cleanup");
+
+    FakeLipcReset(); FakeLipcSetListeningMode(1); FakeLipcFailSet(1);
+    pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
+    afe_stream_stopped();
+    check(wait_for_lasp_events(2, 2000) &&
+          !strcmp(FakeLipcLaspEventAt(0), "stream-stopped-fail") &&
+          !strcmp(FakeLipcLaspEventAt(1), "stream-stopped-cli") && FakeLipcGetListeningMode() == 0,
+          "failed native stream-stopped setter falls back to the stock command");
+    pthread_mutex_lock(&spawn_lock);
+    check(core_run_count == 1, "stream-stopped fallback runs once in the ordered worker");
+    pthread_mutex_unlock(&spawn_lock);
 }
 #endif
 
