@@ -298,7 +298,7 @@ The [initial direct capture](../../../research/capability-evaluations/display-ap
 The [first pacing-field repeat](../../../research/capability-evaluations/display-aplt-native-probe-20261219T134002Z/) shows the warning and a successful render, but its before and after frames crossed a displayed minute.
 The [same-minute validation capture](../../../research/capability-evaluations/display-aplt-native-probe-validation-20261219T134342Z/) confirms the active frame change and exact post-timeout frame restoration.
 This validates a bounded APLT text request and timeout path, but the matrix glyphs were not visually inspected by an operator.
-Symbol rendering, `ExecuteAPLTCommands`, a separate Hassmic publisher, and behavior under competing higher-priority sessions remain untested.
+Symbol rendering, non-empty APLT commands, a separate Hassmic publisher, and behavior under competing higher-priority sessions remain untested.
 
 ### APLT render from the Hassmic runtime identity (2026-12-19)
 
@@ -309,6 +309,20 @@ The live Magisk policy reports `permissive hassmic` even though global SELinux i
 The AIPC publisher still registers as `com.amazon.puffin` and module `0x401`, so a distinct Hassmic publisher identity is not tested.
 The [first Hassmic-context capture](../../../research/capability-evaluations/display-aplt-hassmic-domain-20261219T135159Z/) crossed a displayed minute and is retained as a preliminary run.
 The [same-minute validation capture](../../../research/capability-evaluations/display-aplt-hassmic-domain-validation-20261219T135306Z/) records the exact post-timeout frame restoration.
+
+### Direct ExecuteAPLTCommands no-op and token guard (2026-12-19)
+
+The `aplt-execute-smoke` mode sent a valid `RenderAPLTDocument` with a seven-second idle timeout, then sent `ExecuteAPLTCommands` with the active token and an empty `commands` array, followed by an empty array with a mismatched token.
+The direct wrapper self-check confirmed character-vector payload sizes of 333 bytes for the render, 126 bytes for the matching execute, and 135 bytes for the mismatch control.
+DisplayD logged the render and both execute events, created active priority-5 session 14, and emitted no error for the matching empty command array.
+For the mismatched token, DisplayD logged the active token and ignored the request, confirming that execute commands are tied to the current render token.
+All three AW21036 frame buffers changed during the render and returned byte-for-byte to baseline after the idle timeout as `TimeDisplayService` regained focus.
+The session completed about 7.9 seconds after the initial render request; this run does not isolate whether the accepted execute event refreshed the seven-second idle timer.
+The first attempt's [capture](../../../research/capability-evaluations/display-aplt-execute-smoke-20261219T140330Z/) records a malformed render JSON payload that DisplayD rejected with parse error code 6 before the source was corrected.
+An intermediate corrected-payload [repeat](../../../research/capability-evaluations/display-aplt-execute-smoke-validation-20261219T140450Z/) confirms all three wrapper publishes and token-mismatch rejection, but its frame comparison crossed a displayed minute and its retained log excerpt is partial.
+The [verified same-minute capture](../../../research/capability-evaluations/display-aplt-execute-smoke-verified-20261219T140623Z/) preserves the exact payloads, receiver log excerpt, and frame data.
+This verifies the event envelope, active-token guard, empty-array handling, and session cleanup, but does not demonstrate any non-empty APLT command or content update.
+The nonfatal `ScheduledConditionVariable::wait_for - Invalid duration received` warning also appeared during this render.
 
 ### Native time display path recovered (2026-11-30)
 
