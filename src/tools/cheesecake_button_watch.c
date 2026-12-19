@@ -87,6 +87,8 @@ static void emit_lipc_event(void *handle, const char *source, void *event, void 
     flockfile(stdout);
     printf("{\"kind\":\"lipc_event\",\"mono_ns\":%" PRIu64 ",\"source\":", monotonic_ns());
     json_string(stdout, event_source ? event_source : source);
+    printf(",\"callback_source\":");
+    json_string(stdout, source);
     printf(",\"name\":");
     json_string(stdout, name);
     printf(",\"params\":[");

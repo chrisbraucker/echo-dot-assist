@@ -18,6 +18,8 @@ static void (*event_callback)(void *, const char *, void *, void *);
 static int subscribe_count;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
+struct fake_lipc_event { const char *source, *name; };
+
 static void record_lasp_event(const char *event)
 {
     if (lasp_event_count < 16) snprintf(lasp_events[lasp_event_count++], sizeof lasp_events[0], "%s", event);
@@ -80,8 +82,9 @@ int FakeLipcSubscribeCount(void) { int n; pthread_mutex_lock(&lock); n = subscri
 void FakeLipcEmitEvent(const char *source, const char *name)
 {
     void (*callback)(void *, const char *, void *, void *);
+    struct fake_lipc_event event = { source, name };
     pthread_mutex_lock(&lock); callback = event_callback; pthread_mutex_unlock(&lock);
-    if (callback && name) callback(values, source, (void *)name, NULL);
+    if (callback && name) callback(values, name, &event, NULL);
 }
 
 void *LipcOpenNoName(void) { return values; }
@@ -102,7 +105,8 @@ int LipcSubscribe(void *client, const char *source)
     return 0;
 }
 
-const char *LipcGetEventName(void *event) { return (const char *)event; }
+const char *LipcGetEventName(void *event) { return ((struct fake_lipc_event *)event)->name; }
+const char *LipcGetEventSource(void *event) { return ((struct fake_lipc_event *)event)->source; }
 
 int LipcGetIntProperty(void *client, const char *service, const char *property, int *value)
 {

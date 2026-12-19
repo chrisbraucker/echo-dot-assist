@@ -270,8 +270,9 @@ static void audio_event_tests(void)
     FakeLipcEmitEvent("com.doppler.audiod", "MuteChanged");
     check(audio_volume_event_pending(), "MuteChanged requests playback-mute synchronization");
     FakeLipcEmitEvent("com.doppler.other", "MainVolumeChanged");
+    check(!audio_volume_event_pending(), "same-named events from another source are ignored");
     FakeLipcEmitEvent(NULL, "MainVolumeChanged");
-    check(!audio_volume_event_pending(), "events without the audiod source are ignored");
+    check(audio_volume_event_pending(), "subscribed events with unavailable publisher metadata use the subscription scope");
 }
 
 static void route_tests(void)
