@@ -193,6 +193,21 @@ Puffin was restored as PID 15973, DisplayD remained PID 1964, `displayState` ret
 No visual state or independent alert-count readback was sampled during this short `SetAlert`-only reminder run.
 The probe used Puffin's stock AIPC module identity with Puffin's Unix UID/GID from a root ADB launch; it does not establish a replacement publisher identity or Hassmic SELinux authorization.
 
+### Direct TIMER and ALARM SetAlert display sessions (2026-12-19)
+
+The host `set-alert-smoke TIMER` mode sent the same three-string SetAlert shape with a unique NotificationsV4 token and a timestamp five minutes ahead, sampled the three AW21036 frame files, then sent DeleteAlert after three seconds.
+DisplayD parsed the timestamp, created the alert, and activated a priority-2 queueable session; its log says the 298th second remains visible for only about 794 ms after the fade, so countdown starts from that value.
+DeleteAlert reached `AlertDisplayManager`, dismissed the active session, and returned focus to `TimeDisplayService`; frame samples 7–17 matched the pre-event samples byte-for-byte.
+
+The `ALARM` case used a unique Alarms token scheduled for the next day and showed one stable frame change: AW21036 `frame_2` index 35 changed from `0x00` to `0x2a` in samples 2–6.
+After DeleteAlert, samples 7–17 returned byte-for-byte to baseline on all three channels, consistent with a pending alarm indicator that clears on deletion.
+The channel-to-physical-LED mapping was not recovered, and the operator did not visually inspect the LED.
+
+Both SetAlert and DeleteAlert returned local queue status 1, with DisplayD logs independently confirming receipt.
+The test ran from root ADB with Puffin stopped, but the sender used Puffin's stock publisher identity and EventMgr module `0x401`; it does not establish a dedicated Hassmic publisher or enforcing-domain authorization.
+The [capture](../../../research/capability-evaluations/display-setalert-timer-alarm-20261219T152640Z/) preserves the probe outputs, receiver logs, frame samples, and before/after status.
+These short-lived probes establish scheduling and cancellation before expiry, not alert firing, expiry audio, reboot persistence, or the physical channel layout.
+
 ### AddAlerts JSON envelope confirmed with a live probe (2026-12-19)
 
 The existing ARM32 probe now supports `alerts-smoke`, which publishes one `AddAlerts` JSON string in the form `{"alerts":[{"token":"<token>","type":"REMINDER","scheduledTime":"<UTC_TIME>"}]}` and then sends `DeleteAlert` for the same token.
