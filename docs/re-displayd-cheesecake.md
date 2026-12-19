@@ -208,6 +208,12 @@ The test ran from root ADB with Puffin stopped, but the sender used Puffin's sto
 The [capture](../../../research/capability-evaluations/display-setalert-timer-alarm-20261219T152640Z/) preserves the probe outputs, receiver logs, frame samples, and before/after status.
 These short-lived probes establish scheduling and cancellation before expiry, not alert firing, expiry audio, reboot persistence, or the physical channel layout.
 
+The follow-up `REMINDER` probe used a unique NotificationsV4 token scheduled one day ahead and sampled all three AW21036 frame channels for 18 samples before deleting the token.
+DisplayD logged alert-object creation and scheduled-time parsing followed by the normal delete handler, but no upcoming-alert task, focus request, or session activation appeared in the captured interval.
+Every sampled frame matched the native-clock baseline byte-for-byte, so this pending reminder produced no immediate matrix indicator in the tested window.
+This agrees with the earlier operator observation that a pending reminder has no indication, but the operator did not visually inspect the LED during this direct probe and the due-time behavior remains untested.
+The [reminder capture](../../../research/capability-evaluations/display-setalert-reminder-20261219T154427Z/) preserves the probe output, frames, DisplayD log, and before/after state.
+
 ### AddAlerts JSON envelope confirmed with a live probe (2026-12-19)
 
 The existing ARM32 probe now supports `alerts-smoke`, which publishes one `AddAlerts` JSON string in the form `{"alerts":[{"token":"<token>","type":"REMINDER","scheduledTime":"<UTC_TIME>"}]}` and then sends `DeleteAlert` for the same token.
