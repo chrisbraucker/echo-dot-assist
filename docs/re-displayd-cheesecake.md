@@ -489,6 +489,16 @@ No matrix sysfs writes were made during these tests.
 The traced screen-power path changes DisplayD's internal screen gate and clears/replays frames; it does not toggle a separate GPIO or sysfs enable.
 The events are runtime-only, and screen-state restoration after a DisplayD restart remains untested.
 
+### Screen-gate readback surfaces (2026-12-19)
+
+Read-only AIPC enumeration of `com.amazon.displayd` returned `brightnessSlider`, `displayBrightness`, `userAdaptiveBrightnessState`, `userBrightness`, `displayType`, and `i18nConfigPath`; LIPC enumeration returned only `displayType` and `i18nConfigPath`.
+Neither DisplayD surface exposed `displayState`, a screen-enabled boolean, or another gate getter.
+The live AIPC sample reported `displayBrightness=0` while the AW21036 frame files contained nonzero clock-like frames, consistent with earlier operator-confirmed observations that `displayBrightness` is not the screen gate.
+DisplayD startup reads the separate Puffin `displayState` property through service UUID `0x80`, while the inbound `displayStateChanged` event controls DisplayD's internal gate without a documented state response.
+The Puffin property was unavailable during the focused enumeration because Puffin was stopped, and a fresh filtered read timed out; this does not make the DisplayD gate unknowable when Puffin is running, but it confirms there is no readback from DisplayD itself in the tested interfaces.
+An orchestrator should treat an accepted event as a requested state change rather than an acknowledged final state, and keep actual state unknown when Puffin's property or another validated observer is unavailable.
+The [readback capture](../../../research/capability-evaluations/displayd-gate-readback-20261219/analysis.md) records the firmware hash, exact live property surfaces, and query limits.
+
 ### Hassmic-domain screen-gate transition (2026-12-19)
 
 With `displayState=1`, Puffin stopped, and DisplayD PID 1964 left running, the numeric `AipcWrapper` probe ran as UID/GID 5100/2901 in `u:r:hassmic:s0` and published `displayStateChanged=0` followed by `displayStateChanged=1` through service UUID 128 and module `0x401`.
