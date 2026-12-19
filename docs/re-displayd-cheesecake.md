@@ -213,6 +213,17 @@ The confirmatory capture contains the scoped event log, wrapper output, property
 The result does not establish whether an empty array clears other alert types, affects persistent state, or participates in batch replacement semantics.
 It also does not establish access from an independent publisher or authorization for the Hassmic domain.
 
+### Invalid alert object handling within AddAlerts (2026-12-19)
+
+The `alerts-invalid-smoke` mode sends two two-item arrays: invalid type followed by valid `REMINDER`, then valid `REMINDER` followed by invalid type, using four distinct tokens and a valid common timestamp.
+Both `AddAlerts` publishes returned `queue_status=1`, and DisplayD logged `Alert type is unknown` once for each `INVALID_TEST_TYPE` object.
+In both orderings, the valid object was created and its time parsed to `1797771684000` milliseconds despite the invalid sibling.
+Cleanup deletes for the two invalid-type tokens produced the missing-alert warning, while deletes for both valid reminders followed the normal delete path without that warning.
+This shows that an unknown type is rejected per alert object and does not prevent a valid sibling from being added before or after it in the tested two-item batch.
+The independent post-test `scheduledAlertsCount` read returned zero after cleanup, and Puffin was left stopped with DisplayD PID 1964 running.
+The [capture](../../../research/capability-evaluations/display-addalerts-invalid-20261219T130059Z/alert-log.txt) preserves the scoped DisplayD messages, and the probe output records both payload publish statuses and cleanup attempts.
+Missing fields, invalid timestamps, unknown JSON fields, larger batches, and behavior for invalid `ALARM` or `TIMER` siblings remain untested.
+
 ### APL-T receiver schema recovered statically (2026-11-30)
 
 Disassembly of the pinned `displayd` recovered the JSON fields consumed by its two APL-T AIPC handlers without sending either event.
