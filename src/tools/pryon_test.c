@@ -118,7 +118,8 @@ static void test_arbitration(const char *json)
     char metadata[128], *reply = NULL;
     long start, end;
     double voice = -1, ambient = -1;
-    int baseline = -1, after = -1, entered = 0, restored = 0, metadata_status = -1;
+    int baseline = -1, after = -1, entered = 0, restored = 0, stop_cleared = 0;
+    int forced_cleanup_attempted = 0, forced_cleanup_succeeded = 0, metadata_status = -1;
     int arbitration_status = -1, stop_status = -1, valid_reply = 0, pass = 0, getter_called = 0;
 
     if (!strstr(json, "\"has_audio_lsb_metadata\":1") ||
@@ -162,16 +163,25 @@ static void test_arbitration(const char *json)
         entered = wait_debug_state(client, get_string, free_string, 1);
         debug_state(client, get_string, free_string, &after);
         stop_status = set_int(client, "com.doppler.lasp", "LASP_CMD_NOTIFY_ASR_STREAM_STOPPED", 1);
-        restored = !stop_status && wait_debug_state(client, get_string, free_string, baseline);
+        stop_cleared = !stop_status && wait_debug_state(client, get_string, free_string, baseline);
+        restored = stop_cleared;
     }
-    if (getter_called && !restored && debug_state(client, get_string, free_string, &after) == 0 && after)
-        restored = !set_int(client, "com.doppler.lasp", "LASP_CMD_SET_LISTENING_MODE", 0) &&
-                   wait_debug_state(client, get_string, free_string, baseline);
-    pass = !metadata_status && !arbitration_status && valid_reply && entered && after == 1 && !stop_status && restored;
+    if (getter_called && !restored && debug_state(client, get_string, free_string, &after) == 0 && after) {
+        forced_cleanup_attempted = 1;
+        forced_cleanup_succeeded =
+            !set_int(client, "com.doppler.lasp", "LASP_CMD_SET_LISTENING_MODE", 0) &&
+            wait_debug_state(client, get_string, free_string, baseline);
+        restored = forced_cleanup_succeeded;
+    }
+    pass = !metadata_status && !arbitration_status && valid_reply && entered && after == 1 &&
+           !stop_status && stop_cleared && restored;
     printf("AFE_TEST result=%s start=%ld end=%ld metadata_rc=%d arbitration_rc=%d "
-           "voiceEnergy=%.0f ambientEnergy=%.0f stop_rc=%d listening_before=%d listening_after=%d entered=%s restored=%s\n",
+           "voiceEnergy=%.0f ambientEnergy=%.0f stop_rc=%d listening_before=%d listening_after=%d entered=%s "
+           "stream_stopped_cleared=%s forced_cleanup_attempted=%s forced_cleanup_succeeded=%s restored=%s\n",
            pass ? "pass" : "fail", start, end, metadata_status, arbitration_status, voice, ambient,
-           stop_status, baseline, after, entered ? "true" : "false", restored ? "true" : "false");
+           stop_status, baseline, after, entered ? "true" : "false", stop_cleared ? "true" : "false",
+           forced_cleanup_attempted ? "true" : "false", forced_cleanup_succeeded ? "true" : "false",
+           restored ? "true" : "false");
 done:
     if (reply && free_string) free_string(reply);
     if (client && close_client) close_client(client);
