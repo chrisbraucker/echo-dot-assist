@@ -321,8 +321,25 @@ The session completed about 7.9 seconds after the initial render request; this r
 The first attempt's [capture](../../../research/capability-evaluations/display-aplt-execute-smoke-20261219T140330Z/) records a malformed render JSON payload that DisplayD rejected with parse error code 6 before the source was corrected.
 An intermediate corrected-payload [repeat](../../../research/capability-evaluations/display-aplt-execute-smoke-validation-20261219T140450Z/) confirms all three wrapper publishes and token-mismatch rejection, but its frame comparison crossed a displayed minute and its retained log excerpt is partial.
 The [verified same-minute capture](../../../research/capability-evaluations/display-aplt-execute-smoke-verified-20261219T140623Z/) preserves the exact payloads, receiver log excerpt, and frame data.
-This verifies the event envelope, active-token guard, empty-array handling, and session cleanup, but does not demonstrate any non-empty APLT command or content update.
+In isolation, this capture verifies the event envelope, active-token guard, empty-array handling, and session cleanup; the later SetValue probe below tests a non-empty command.
 The nonfatal `ScheduledConditionVariable::wait_for - Invalid duration received` warning also appeared during this render.
+
+### Direct SetValue text update (2026-12-19)
+
+The `aplt-setvalue-smoke` mode rendered an APLT 1.0 `Text` item with `id: probeText`, centered text `BEFORE`, and a 12-second idle timeout.
+After three seconds it sent `ExecuteAPLTCommands` with the active token and one command: `{"type":"SetValue","componentId":"probeText","property":"text","value":"AFTER"}`.
+The render and command character vectors were 305 and 206 bytes, respectively; both publishes returned `queue_status=1`.
+DisplayD logged the render, activated priority-5 session 15, and received the matching Execute event without a command error.
+Frame sample 7 was captured after render and before Execute, while sample 9 was captured after Execute; all three AW21036 frame channels differed between those samples.
+The display-session log establishes temporal delivery and a resulting frame update, but the operator did not visually inspect the glyphs or independently decode the captured frame as the literal word `AFTER`.
+The pinned `displayd` contains APL Core `CommandFactory::inflate` at `0x11a7b8`, `Sequencer::executeCommands` at `0x11a274`, `componentId` at `0x11a898`, `SetValueCommand` RTTI at `0x11cfc0`, and command-validation errors for an invalid type and missing required properties.
+The same string table names `Sequential`, `SendEvent`, `SpeakItem`, `SpeakList`, `ScrollToIndex`, `ScrollToComponent`, and `SetPage`; RTTI-only classes such as `ParallelCommand`, `ScrollCommand`, and `SetValueCommand` do not by themselves prove their public JSON type names.
+The live frame change supports this tested `SetValue` shape for updating a `Text.text` property; the broader [APLT SetValue specification](https://developer.amazon.com/en-GB/docs/alexa/alexa-presentation-language/standard-commands-aplt.html) lists the same command fields.
+The Execute event arrived about three seconds after render, but the session yielded about 12.95 seconds after render, consistent with the original 12-second idle timeout and showing no observable timeout refresh from this command.
+After timeout, DisplayD logged the clock session becoming active; AW21036 frame channels 0 and 1 matched their pre-test values while channel 2 differed for an unknown reason.
+The AIPC `displayState` preflight read returned status 0 while Puffin was stopped, although the baseline frames showed the clock active.
+The [capture](../../../research/capability-evaluations/display-aplt-setvalue-20261219T142547Z/) preserves the exact payloads, sampled frames, status, and time-scoped receiver log.
+The nonfatal `ScheduledConditionVariable::wait_for - Invalid duration received` warning recurred during the render.
 
 ### Native time display path recovered (2026-11-30)
 
