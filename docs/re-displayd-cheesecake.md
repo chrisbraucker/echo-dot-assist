@@ -132,6 +132,50 @@ These are integration clues, not a validated list of independently writable Disp
 Property probing did **not** expose a writable text, frame, time, or brightness property.
 Runtime tests below validate the clock readiness events, screen-state event, and volume overlay event; APL-T, brightness requests, and most other events remain untested.
 
+### Alert request and parser schema recovered statically (2026-12-19)
+
+The pinned `/system/bin/displayd` is SHA-256 `623dde63f09245061c7d465bb7bd1d172cbef02f6bbbb16ce2ae1a55a2e29e81`.
+Its `IPCHandle` event dispatcher routes `SetAlert` to handler block `0x4c658`, `DeleteAlert` to `0x4c838`, and `AddAlerts` to `0x4cd88`.
+
+| Event | Handler reads after the event-name string | Handler destination |
+|---|---|---|
+| `SetAlert` | Three required strings in order: token, alert type, scheduled time | `AlertDisplayManager::handleSetAlert` |
+| `DeleteAlert` | One required string: alert token | `AlertDisplayManager::handleDeleteAlert` |
+| `AddAlerts` | One required string named `alertsJSON` | `AlertDisplayManager::handleAllAlerts` |
+
+The AIPC event envelope starts with the event-name string, which the generic published-event receiver consumes before invoking these handlers.
+Each `SetAlert` handler string is read by a separate `AipcPayload::getStringParam(std::string&)` call, and three local strings are then passed to the manager callback in token, type, time order.
+The error branches identify the corresponding missing token, type, or time parameter, and the success log prints the alert type and time.
+`DeleteAlert` makes one `getStringParam` call, logs a missing `alertToken` on failure, and passes the resulting string to the delete callback.
+These are positional string parameters, not named JSON fields.
+
+The static all-alert loader contains the JSON field strings `alerts`, `token`, `type`, and `scheduledTime`, with separate parse-error paths for token, type, and time.
+This establishes the field names used by `AddAlerts`, while the full JSON envelope and array/object constraints have not been independently replayed.
+
+The static alert-type parser at `0x1c414` maps `TIMER`, `ALARM`, and `REMINDER` to internal values 1, 2, and 3, and its unknown-type branch rejects other values.
+`AlertScheduler::scheduleUpcomingAlertTaskLocked` explicitly declines types other than `TIMER` and `ALARM` for its upcoming-alert notification task.
+The time parser at `0x1c5c8` contains this anchored timestamp pattern:
+
+```text
+^([0-9]{4})-(1[0-2]|0[1-9])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(\.[0-9]{3})?(Z|[+-]([01][0-9]|2[0-3]):?(00|30|45))$
+```
+
+The pattern accepts seconds, an optional three-digit fractional second, and either `Z` or a signed hour offset with minute component `00`, `30`, or `45`.
+This is static lexical validation; impossible calendar dates, conversion edge cases, and every accepted timezone offset have not been exercised.
+
+The saved [deep alerts AIPC log](../../../research/capability-evaluations/stage2/guided-cheesecake-20261217T221011.627064Z/captures/cheesecake-ipc-20261217T221013.520000Z/aipc.log) cross-checks the three-string `SetAlert` tuple with observed `REMINDER`, `TIMER`, and `ALARM` values and token-only `DeleteAlert` events.
+The companion [operator steps](../../../research/capability-evaluations/stage2/guided-cheesecake-20261217T221011.627064Z/steps.jsonl) report no pending-reminder indication, a five-minute timer countdown, and a pending alarm time with its separate indicator.
+
+### Reversible native alert event probe (2026-12-19)
+
+The existing ARM32 `AipcWrapper` probe now supports `alert-smoke` and validates its serialized string order before publishing a unique `REMINDER` token with a UTC timestamp one day ahead, followed one second later by `DeleteAlert` for that same token.
+With Puffin stopped, the probe's `SetAlert` and `DeleteAlert` calls both returned local `queue_status=1`.
+DisplayD's log confirms receipt of `SetAlert`, creation of an alert object, and parsing of the scheduled timestamp to `1797769004000` milliseconds, followed by receipt of `DeleteAlert` and execution of `AlertDisplayManager::handleDeleteAlert`.
+The [probe output](../../../research/capability-evaluations/display-alert-probe-20261219T121612Z/probe-run.txt), [DisplayD log excerpt](../../../research/capability-evaluations/display-alert-probe-20261219T121612Z/alert-log.txt), and [post-test state](../../../research/capability-evaluations/display-alert-probe-20261219T121612Z/status-after.txt) record the run.
+Puffin was restored as PID 15973, DisplayD remained PID 1964, `displayState` returned 1, and `MainVolume` remained 20.
+No visual state was sampled during the short reminder cycle, and there is no independent alert-list readback to prove deletion beyond the DisplayD delete-handler receipt.
+The probe used Puffin's stock AIPC module identity with Puffin's Unix UID/GID from a root ADB launch; it does not establish a replacement publisher identity or Hassmic SELinux authorization.
+
 ### APL-T receiver schema recovered statically (2026-11-30)
 
 Disassembly of the pinned `displayd` recovered the JSON fields consumed by its two APL-T AIPC handlers without sending either event.
