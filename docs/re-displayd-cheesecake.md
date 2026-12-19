@@ -252,7 +252,7 @@ The execute handler begins at `0x4cb98`, calls the same getter at `0x4cbda`, con
 The render manager at `0x2f370` looks up `presentationToken` at `0x2f438`, requires a string, looks up `document` at `0x2f526`, and requires a JSON object.
 The execute manager looks up `presentationToken` at `0x302d4`, requires a string, looks up `commands` at `0x303a8`, and requires a JSON array.
 The command path checks the presentation token against the active render request; a mismatch is logged and ignored.
-`libPuffinUtils.so` has SHA-256 `27f9c520a60e8d73f4438189ee505ab8783ba4aed6ef9a866a260e35d95682d9`; its character-vector serializer uses type tag `2`, then an integer length, then the raw bytes.
+`libPuffinUtils.so` has SHA-256 `27f9c520a60e8d73f4438189ee505ab8783ba4aed6ef9a866a260e35d95682d9`; its character-vector serializer writes the two-byte tag `02 00`, a little-endian 32-bit byte length, then the raw bytes.
 The stock `aipc-send-event` binary imports only integer and string parameter builders, so its string option is not a substitute for the required character-vector parameter.
 Static inspection of the pinned `PuffinApp` now recovers the AIPC event framing on the sender side.
 The inspected `PuffinApp`, `demo_cx`, and `libAPLT.so` SHA-256 values are `1a0ba97eaaffae987e3c1e1bbee3de14b8610047ae9762f889abeba1060856af`, `aeeddfcfc973fe3f549fc7278e949da109db9d6fab38e28fa21b7441ee8d7c5b`, and `69b8ef4169f5268c3213fd53f56ec8cb12c1463a3d1d65b76b51b09e35f79b80`, respectively.
@@ -266,7 +266,7 @@ The API is a published AIPC event rather than a directly addressed `com.amazon.d
 PuffinApp also emits LIPC events with a character-array parameter from both APLTPublisher methods, but their relationship to the AIPC path has not been established.
 PuffinApp's helper returns the publish status, but the APLTPublisher call sites ignore it and no application-level render or command-completion acknowledgement was found.
 The `demo_cx` binary embeds a render document with APLT version `1.0`, the literal token `DEMO`, a centered marquee `Text` item, and `settings.idleTimeout` set to `120000`.
-This is a static stock sample, not evidence of token allocation or reliable cleanup.
+This is a static stock sample; a separate live probe below confirms the timeout cleanup path for one document but does not establish token allocation or all cleanup behavior.
 The receiver stores the successful render token at manager member `+0x34`; its Execute handler rejects a token that does not match that value and requires the active context at member `+0x2c`.
 `libAPLT.so` advertises runtime APLT version `1.0`, but its directive cancellation handler is a no-op and does not establish display cleanup.
 PuffinApp obtains its AIPC wrapper as `com.amazon.puffin`; `libPuffinUtils.so` maps that name to module ID `0x401` and registers the publisher with `aceEventMgr_registerPublisherEx`.
@@ -281,8 +281,24 @@ This establishes that timeout and preemption release display focus, but not that
 After the session pointer at manager `+0x60` is cleared, matching-token Execute still reaches the retained context's engine and invokes command execution without checking that session pointer.
 The frame-update path separately rejects a null session and ignores the APLT frame update, so engine command acceptance does not prove visible rendering after completion.
 Generic session arbitration at `0x43f50` marks a nonqueueable active session `CANCELLED` before admitting another; the session pointer is released while APL context/token state remains, but the visible result of preemption is unknown.
-The sender and receiver framing and focus-release mechanism are now recovered, but independent Hassmic publisher registration/authorization, token invalidation, visible behavior after release, preemption cleanup, acknowledgement/retry semantics, and an explicit blank/release operation remain unknown.
-No APL-T event was sent, and the recovered framing is not yet sufficient to implement an independent Hassmic sender with reliable session cleanup.
+The live native APLT probe below confirms the published-event framing, AW21036 frame-buffer change, and idle-timeout release for one simple text document under the stock publisher identity.
+Independent Hassmic publisher registration and authorization, token invalidation, preemption cleanup, acknowledgement and retry semantics, and an explicit blank or release operation remain unknown.
+
+### Live native APLT render probe (2026-12-19)
+
+The direct ARM probe called `AipcWrapper::initServer(0)`, added the `RenderAPLTDocument` event name as a string and the JSON document with `addCharVectorParam`, then sent the event with published-event enum value `1`.
+The self-check confirmed the serialized event-name parameter followed by a character-vector parameter encoded as `02 00`, a little-endian 32-bit length, and the document bytes.
+The JSON used a unique `ThirdPartySdkSpeechlet#TID#...` presentation token, APLT version `1.0`, a centered marquee `Text` item containing `HASSMIC IPC`, `msPerCharacter: 500`, and `settings.idleTimeout: 5000`.
+DisplayD logged receipt, created priority-5 APLT session 10, made it active over priority-0 `TimeDisplayService` session 0, and cleared the APLT session about 5.9 seconds after the request.
+All three AW21036 frame buffers differed during the render and matched their baseline bytes exactly after timeout, while DisplayD logged the clock session becoming active again.
+The accepted publish returned `queue_status=1`; DisplayD's receipt log provides the separate evidence that the event reached its receiver.
+The test ran with Puffin stopped, DisplayD PID 1964, SELinux Enforcing, and `MainVolume=20`, but it registered as `com.amazon.puffin` under the root ADB shell rather than testing the Hassmic SELinux domain.
+The probe emitted a nonfatal `ScheduledConditionVariable::wait_for - Invalid duration received` warning during each render, including with the stock marquee pacing fields present; its cause is unknown.
+The [initial direct capture](../../../research/capability-evaluations/display-aplt-native-probe-20261219T132928Z/) used a 283-byte document without explicit marquee pacing fields and confirmed exact post-timeout frame restoration.
+The [first pacing-field repeat](../../../research/capability-evaluations/display-aplt-native-probe-20261219T134002Z/) shows the warning and a successful render, but its before and after frames crossed a displayed minute.
+The [same-minute validation capture](../../../research/capability-evaluations/display-aplt-native-probe-validation-20261219T134342Z/) confirms the active frame change and exact post-timeout frame restoration.
+This validates a bounded APLT text request and timeout path, but the matrix glyphs were not visually inspected by an operator.
+Symbol rendering, `ExecuteAPLTCommands`, a separate Hassmic publisher, and behavior under competing higher-priority sessions remain untested.
 
 ### Native time display path recovered (2026-11-30)
 
