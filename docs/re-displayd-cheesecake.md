@@ -164,10 +164,24 @@ The time parser at `0x1c5c8` contains this anchored timestamp pattern:
 ```
 
 The pattern accepts seconds, an optional three-digit fractional second, and either `Z` or a signed hour offset with minute component `00`, `30`, or `45`.
-This is static lexical validation; impossible calendar dates, conversion edge cases, and every accepted timezone offset have not been exercised.
+The live `alerts-time-smoke` probe exercised seconds, milliseconds, `Z`, `+00:00`, `+02:30`, and `+02:45`; the two nonzero offsets were accepted lexically but not applied during epoch conversion.
+Negative offsets, colonless offsets, impossible calendar dates, and millisecond timestamps with numeric offsets remain untested.
 
 The saved [deep alerts AIPC log](../../../research/capability-evaluations/stage2/guided-cheesecake-20261217T221011.627064Z/captures/cheesecake-ipc-20261217T221013.520000Z/aipc.log) cross-checks the three-string `SetAlert` tuple with observed `REMINDER`, `TIMER`, and `ALARM` values and token-only `DeleteAlert` events.
 The companion [operator steps](../../../research/capability-evaluations/stage2/guided-cheesecake-20261217T221011.627064Z/steps.jsonl) report no pending-reminder indication, a five-minute timer countdown, and a pending alarm time with its separate indicator.
+
+### Alert timestamp offset handling checked live (2026-12-19)
+
+The new `alerts-time-smoke` mode sent five far-future `REMINDER` values through the existing three-string `SetAlert` event and then sent `DeleteAlert` for all five tokens.
+Each source timestamp represented Unix second `1797772401`, and DisplayD created an alert object for each event.
+The forms `2026-12-20T13:13:21Z`, `2026-12-20T13:13:21.000Z`, and `2026-12-20T13:13:21+00:00` all parsed to `1797772401000` milliseconds.
+The equivalent `2026-12-20T15:43:21+02:30` and `2026-12-20T15:58:21+02:45` forms parsed to `1797781401000` and `1797782301000` milliseconds, respectively.
+The numeric offset suffix was accepted but did not change the epoch derived from the wall-clock fields, making these parsed times 2.5 and 2.75 hours later than the represented instants.
+The probe received local queue status 1 for every event, and DisplayD logged all five `SetAlert` receipts, parse results, and five normal delete handlers without missing-token warnings.
+The [initial capture](../../../research/capability-evaluations/display-alert-timestamps-20261219T131300Z/) and [validated rerun](../../../research/capability-evaluations/display-alert-timestamps-validation-20261219T131834Z/) preserve both probe outputs, timestamp comparisons, before/after service state, and scoped DisplayD logs.
+Puffin remained stopped, DisplayD remained PID 1964, global SELinux was Enforcing, `MainVolume` stayed 20, and the temporary device binary was removed.
+No final `scheduledAlertsCount` property readback or visual state check was made because the probe kept Puffin stopped and used `REMINDER` entries scheduled a day ahead.
+Callers should normalize local times to UTC before publishing and send a `Z` timestamp; the probe used Puffin's stock publisher identity from the configured Puffin Unix UID/GID and does not establish a separate publisher or Hassmic enforcing-policy contract.
 
 ### Reversible native alert event probe (2026-12-19)
 
