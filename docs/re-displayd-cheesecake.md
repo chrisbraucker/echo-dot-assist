@@ -151,7 +151,9 @@ These are positional string parameters, not named JSON fields.
 
 The static all-alert loader contains the JSON field strings `alerts`, `token`, `type`, and `scheduledTime`, with separate parse-error paths for token, type, and time.
 The live `AddAlerts` probes below confirm a root object containing an `alerts` array of objects whose `token`, `type`, and `scheduledTime` values are strings.
-One- and two-item arrays were tested; empty arrays, arrays larger than two, unknown fields, and whether a batch is applied atomically remain unverified.
+One- and two-item arrays were tested, along with an empty array after two reminders had been added.
+The empty array did not clear the existing reminders: both subsequent token deletes avoided the missing-alert warning, while a duplicate delete produced that warning as a positive control.
+Arrays larger than two, unknown fields, and whether a batch is applied atomically remain unverified.
 
 The static alert-type parser at `0x1c414` maps `TIMER`, `ALARM`, and `REMINDER` to internal values 1, 2, and 3, and its unknown-type branch rejects other values.
 `AlertScheduler::scheduleUpcomingAlertTaskLocked` explicitly declines types other than `TIMER` and `ALARM` for its upcoming-alert notification task.
@@ -198,6 +200,18 @@ The [batch capture](../../../research/capability-evaluations/display-addalerts-b
 Immediate property queries after Puffin startup returned no selected property rows on two occasions; retry queries returned the expected alert count, so callers should allow for property-service readiness after starting Puffin.
 This verifies two valid entries are processed individually and deletable by token; it does not prove atomic batch application, partial-error behavior, larger arrays, or visual output.
 The ARM32 probe compiled with `-Wall -Wextra -Werror`, the host wrapper passed `sh -n`, and the temporary device binary was removed.
+
+### Empty AddAlerts array leaves existing alerts intact (2026-12-19)
+
+The `alerts-empty-smoke` mode adds two temporary `REMINDER` objects, publishes `AddAlerts` with `{"alerts":[]}`, deletes each token, and then repeats the first deletion as a missing-token control.
+DisplayD logged the initial batch as two alert-object creations with parsed scheduled time `1797771167000`, followed by the empty `AddAlerts` handler with no additional alert-object creation.
+Both first deletes logged the normal delete path without the missing-alert warning, while only the duplicate delete emitted `Alert does not exist in the list of scheduled alerts, ignoring`.
+This positive control shows that the empty array did not clear the two existing reminders in the tested path.
+The independent post-test `scheduledAlertsCount` read returned zero after cleanup, and Puffin was left stopped with DisplayD PID 1964 running.
+An initial run without the duplicate-delete control had the same event sequence but could not distinguish a clear from a no-op by itself; its [capture](../../../research/capability-evaluations/display-addalerts-empty-20261219T124918Z/alert-log.txt) is retained alongside the [confirmatory capture](../../../research/capability-evaluations/display-addalerts-empty-20261219T125224Z/).
+The confirmatory capture contains the scoped event log, wrapper output, property states, and final service state.
+The result does not establish whether an empty array clears other alert types, affects persistent state, or participates in batch replacement semantics.
+It also does not establish access from an independent publisher or authorization for the Hassmic domain.
 
 ### APL-T receiver schema recovered statically (2026-11-30)
 
