@@ -251,6 +251,29 @@ static void volume_tests(void)
     check(wait_for_value("TTSVolume", 44), "stock fallback finishes before route tests");
 }
 
+static void audio_event_tests(void)
+{
+    struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
+    FakeLipcReset();
+    for (int i = 0; i < 1000 && !FakeLipcSubscribeCount(); i++) {
+        audio_volume_event_pending();
+        nanosleep(&pause, NULL);
+    }
+    check(FakeLipcSubscribeCount() == 1, "native audiod event client subscribes once");
+    FakeLipcEmitEvent("com.doppler.audiod", "UnrelatedEvent");
+    check(!audio_volume_event_pending(), "unrelated audiod events do not request volume synchronization");
+    FakeLipcEmitEvent("com.doppler.audiod", "MainVolumeChanged");
+    FakeLipcEmitEvent("com.doppler.audiod", "DebouncedMainVolumeChanged");
+    check(audio_volume_event_pending() && !audio_volume_event_pending(), "volume notifications coalesce into one sync request");
+    FakeLipcEmitEvent("com.doppler.audiod", "TTSVolumeChanged");
+    check(audio_volume_event_pending(), "TTSVolumeChanged requests authoritative volume synchronization");
+    FakeLipcEmitEvent("com.doppler.audiod", "MuteChanged");
+    check(audio_volume_event_pending(), "MuteChanged requests playback-mute synchronization");
+    FakeLipcEmitEvent("com.doppler.other", "MainVolumeChanged");
+    FakeLipcEmitEvent(NULL, "MainVolumeChanged");
+    check(!audio_volume_event_pending(), "events without the audiod source are ignored");
+}
+
 static void route_tests(void)
 {
     FakeLipcReset();
@@ -415,6 +438,7 @@ int main(void)
     route_tests();
     eq_lipc_tests();
     afe_lasp_tests();
+    audio_event_tests();
 #endif
     long t = reply(2500, PLAY_OUT, -1);
     printf("     a reply of 2.5 s: closed after %ld ms, the speaker silent %ld ms before\n", t, now_ms - silent_at);

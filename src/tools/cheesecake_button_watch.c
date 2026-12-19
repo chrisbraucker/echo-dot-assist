@@ -162,7 +162,7 @@ static int read_privacy_state(int *state)
     return rc == 1 ? 0 : -1;
 }
 
-static void emit_snapshot(void *client)
+static void emit_snapshot(void *client, int include_privacy_state)
 {
     int state, i;
     flockfile(stdout);
@@ -177,7 +177,7 @@ static void emit_snapshot(void *client)
         putchar('}');
     }
     printf("},\"privacy_state\":");
-    if (read_privacy_state(&state)) printf("null"); else printf("%d", state);
+    if (!include_privacy_state || read_privacy_state(&state)) printf("null"); else printf("%d", state);
     printf("}\n");
     fflush(stdout);
     funlockfile(stdout);
@@ -284,14 +284,22 @@ int main(int argc, char **argv)
     void *library = NULL, *event_client = NULL, *property_client = NULL;
     struct input_device devices[3] = { { .fd = -1 }, { .fd = -1 }, { .fd = -1 } };
     struct pollfd pollfds[3];
-    int duration = 180, i, rc = 1;
+    int duration = 180, i, rc = 1, lipc_only = 0;
+    int service_count, input_count;
     uint64_t deadline, next_sample;
 
+    if (argc > 1 && !strcmp(argv[1], "--lipc-only")) {
+        lipc_only = 1;
+        argv++;
+        argc--;
+    }
     if (argc > 2 || (argc == 2 && parse_duration(argv[1], &duration))) {
-        fprintf(stderr, "usage: cheesecake-button-watch [5..900 seconds]\n");
+        fprintf(stderr, "usage: cheesecake-button-watch [--lipc-only] [5..900 seconds]\n");
         return 2;
     }
-    if (load_lipc(&library) || find_inputs(devices, 3)) goto done;
+    service_count = lipc_only ? 1 : (int)(sizeof services / sizeof *services);
+    input_count = lipc_only ? 0 : (int)(sizeof devices / sizeof *devices);
+    if (load_lipc(&library) || (!lipc_only && find_inputs(devices, (size_t)input_count))) goto done;
     event_client = lipc.open_client();
     property_client = lipc.open_client();
     if (!event_client || !property_client) {
@@ -302,7 +310,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "cheesecake-button-watch: LipcSetEventCallback failed\n");
         goto done;
     }
-    for (i = 0; i < (int)(sizeof services / sizeof *services); i++) {
+    for (i = 0; i < service_count; i++) {
         if (lipc.subscribe(event_client, services[i]) != 0) {
             fprintf(stderr, "cheesecake-button-watch: LipcSubscribe failed for %s\n", services[i]);
             goto done;
@@ -315,22 +323,22 @@ int main(int argc, char **argv)
     next_sample = 0;
     flockfile(stdout);
     printf("{\"kind\":\"ready\",\"mono_ns\":%" PRIu64 ",\"duration_sec\":%d,\"services\":[", monotonic_ns(), duration);
-    for (i = 0; i < (int)(sizeof services / sizeof *services); i++) {
+    for (i = 0; i < service_count; i++) {
         if (i) putchar(',');
         json_string(stdout, services[i]);
     }
     printf("],\"inputs\":[");
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < input_count; i++) {
         if (i) putchar(',');
         json_string(stdout, devices[i].name);
     }
     printf("]}\n");
     fflush(stdout);
     funlockfile(stdout);
-    emit_snapshot(property_client);
+    emit_snapshot(property_client, !lipc_only);
     next_sample = monotonic_ns() + 500000000u;
 
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < input_count; i++) {
         pollfds[i].fd = devices[i].fd;
         pollfds[i].events = POLLIN;
         pollfds[i].revents = 0;
@@ -339,17 +347,17 @@ int main(int argc, char **argv)
         uint64_t now = monotonic_ns();
         int timeout = 250;
         if (now >= next_sample) {
-            emit_snapshot(property_client);
+            emit_snapshot(property_client, !lipc_only);
             next_sample = now + 500000000u;
         }
         if (deadline > now && (deadline - now) / 1000000u < (uint64_t)timeout)
             timeout = (int)((deadline - now) / 1000000u);
-        if (poll(pollfds, 3, timeout) < 0) {
+        if (poll(pollfds, input_count, timeout) < 0) {
             if (errno == EINTR) continue;
             perror("cheesecake-button-watch: poll");
             goto done;
         }
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < input_count; i++) {
             if (pollfds[i].revents & POLLIN) {
                 struct input_event events[32];
                 ssize_t bytes = read(pollfds[i].fd, events, sizeof events);
@@ -368,7 +376,7 @@ int main(int argc, char **argv)
     rc = 0;
 
 done:
-    for (i = 0; i < 3; i++) if (devices[i].fd >= 0) close(devices[i].fd);
+    for (i = 0; i < (int)(sizeof devices / sizeof *devices); i++) if (devices[i].fd >= 0) close(devices[i].fd);
     if (event_client) lipc.close_client(event_client);
     if (property_client) lipc.close_client(property_client);
     if (library) dlclose(library);

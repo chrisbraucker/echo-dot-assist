@@ -109,6 +109,10 @@ int  audio_sco_native(void);
 enum vol { VOL_MAIN, VOL_TTS, VOL_MUTE };
 int  vol_read(enum vol which, int fallback);
 void vol_write(enum vol which, int v);
+#if defined(NATIVE_AUDIO_LIPC)
+/* True once when an audiod volume or global-mute event asks the core to resync authoritative properties. */
+int  audio_volume_event_pending(void);
+#endif
 
 /* Amazon's front end (the mixer's libasp on the Dots, the audio HAL's on Android; main.c listening() and afe_score()).
  * afe_listening: its utterance flag, which holds the cancellers still while a command is spoken (FINDINGS.md "Listening

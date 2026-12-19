@@ -14,6 +14,8 @@ static int lasp_set_calls, lasp_set_history[16];
 static char lasp_events[16][32];
 static int lasp_event_count;
 static int fail_get, fail_string_get, fail_string_set, fail_set, delay_ms, set_started, string_get_calls, string_set_calls;
+static void (*event_callback)(void *, const char *, void *, void *);
+static int subscribe_count;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void record_lasp_event(const char *event)
@@ -39,6 +41,7 @@ void FakeLipcReset(void)
     memset(lasp_events, 0, sizeof lasp_events);
     memset(lasp_set_history, 0, sizeof lasp_set_history);
     fail_get = fail_string_get = fail_string_set = fail_set = delay_ms = set_started = string_get_calls = string_set_calls = 0;
+    event_callback = NULL; subscribe_count = 0;
     pthread_mutex_unlock(&lock);
 }
 
@@ -73,9 +76,33 @@ int FakeLipcLaspEventCount(void) { int n; pthread_mutex_lock(&lock); n = lasp_ev
 const char *FakeLipcLaspEventAt(int index) { const char *event = ""; pthread_mutex_lock(&lock); if (index >= 0 && index < lasp_event_count) event = lasp_events[index]; pthread_mutex_unlock(&lock); return event; }
 const char *FakeLipcGetOutputDevice(void) { return output_device; }
 int FakeLipcSetStarted(void) { int n; pthread_mutex_lock(&lock); n = set_started; pthread_mutex_unlock(&lock); return n; }
+int FakeLipcSubscribeCount(void) { int n; pthread_mutex_lock(&lock); n = subscribe_count; pthread_mutex_unlock(&lock); return n; }
+void FakeLipcEmitEvent(const char *source, const char *name)
+{
+    void (*callback)(void *, const char *, void *, void *);
+    pthread_mutex_lock(&lock); callback = event_callback; pthread_mutex_unlock(&lock);
+    if (callback && name) callback(values, source, (void *)name, NULL);
+}
 
 void *LipcOpenNoName(void) { return values; }
 void LipcClose(void *client) { (void)client; }
+
+int LipcSetEventCallback(void *client, void (*callback)(void *, const char *, void *, void *))
+{
+    (void)client;
+    pthread_mutex_lock(&lock); event_callback = callback; pthread_mutex_unlock(&lock);
+    return 0;
+}
+
+int LipcSubscribe(void *client, const char *source)
+{
+    (void)client;
+    if (strcmp(source, "com.doppler.audiod")) return -1;
+    pthread_mutex_lock(&lock); subscribe_count++; pthread_mutex_unlock(&lock);
+    return 0;
+}
+
+const char *LipcGetEventName(void *event) { return (const char *)event; }
 
 int LipcGetIntProperty(void *client, const char *service, const char *property, int *value)
 {

@@ -195,6 +195,7 @@ lipc-send-event com.amazon.puffin set_animation -s active-talking
 
 - Change events on the same source: `MainVolumeChanged`, `DebouncedMainVolumeChanged`, `TTSVolumeChanged`,
   `AlarmVolumeChanged`, `MuteChanged`, `muteStateChanged`.
+- Cheesecake 8349's direct LIPC subscriber confirmed `MainVolumeChanged`, `TTSVolumeChanged`, and `MuteChanged` on both property changes and restoration under enforcing Hassmic identity; `MusicAudibleChanged` also appeared beside playback-Mute transitions, though its meaning was not tested with active playback.
 - Volumes persist in `/data/mixer_meta/audiodVolumes` (`init.mt8516.rc:154`).
 - Which stream follows which volume (Echo Dot 2, 2026-10-17; a 1 kHz tone through `mixplay -t <type>` per stream,
   recorded in micRaw, each property in turn 70 -> 30 with the others at 70; hassmic stopped with SIGSTOP):

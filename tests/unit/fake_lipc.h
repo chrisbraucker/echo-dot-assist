@@ -23,5 +23,7 @@ int FakeLipcLaspEventCount(void);
 const char *FakeLipcLaspEventAt(int index);
 const char *FakeLipcGetOutputDevice(void);
 int FakeLipcSetStarted(void);
+int FakeLipcSubscribeCount(void);
+void FakeLipcEmitEvent(const char *source, const char *name);
 
 #endif

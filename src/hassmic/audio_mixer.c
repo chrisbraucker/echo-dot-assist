@@ -303,8 +303,14 @@ static int (*vol_lipc_set)(void *, const char *, const char *, int);
 static int (*vol_lipc_get_string)(void *, const char *, const char *, char **);
 static int (*vol_lipc_set_string)(void *, const char *, const char *, const char *);
 static void (*vol_lipc_free_string)(char *);
+static int (*vol_lipc_set_event_callback)(void *, void (*)(void *, const char *, void *, void *));
+static int (*vol_lipc_subscribe)(void *, const char *);
+static const char *(*vol_lipc_event_name)(void *);
 static pthread_once_t vol_lipc_once = PTHREAD_ONCE_INIT;
+static pthread_once_t vol_event_once = PTHREAD_ONCE_INIT;
 static atomic_flag vol_lipc_warned = ATOMIC_FLAG_INIT;
+static atomic_flag vol_event_warned = ATOMIC_FLAG_INIT;
+static atomic_int vol_event_dirty;
 static atomic_flag route_lipc_warned = ATOMIC_FLAG_INIT;
 static atomic_flag eq_lipc_warned = ATOMIC_FLAG_INIT;
 
@@ -319,6 +325,9 @@ static void vol_lipc_load(void)
     *(void **)&vol_lipc_get_string = dlsym(vol_lipc_lib, "LipcGetStringProperty");
     *(void **)&vol_lipc_set_string = dlsym(vol_lipc_lib, "LipcSetStringProperty");
     *(void **)&vol_lipc_free_string = dlsym(vol_lipc_lib, "LipcFreeString");
+    *(void **)&vol_lipc_set_event_callback = dlsym(vol_lipc_lib, "LipcSetEventCallback");
+    *(void **)&vol_lipc_subscribe = dlsym(vol_lipc_lib, "LipcSubscribe");
+    *(void **)&vol_lipc_event_name = dlsym(vol_lipc_lib, "LipcGetEventName");
 }
 
 static int vol_lipc_ready(void)
@@ -448,6 +457,57 @@ static void vol_write_worker_start(void)
         pthread_detach(thread);
         vol_worker_ready = 1;
     }
+}
+
+static void vol_event_callback(void *client, const char *source, void *event, void *user_data)
+{
+    const char *name = vol_lipc_event_name ? vol_lipc_event_name(event) : NULL;
+    (void)client;
+    (void)user_data;
+    if (!name || !source || strcmp(source, vol_service)) return;
+    if (strcmp(name, "MainVolumeChanged") && strcmp(name, "DebouncedMainVolumeChanged") &&
+        strcmp(name, "TTSVolumeChanged") && strcmp(name, "MuteChanged")) return;
+    atomic_store_explicit(&vol_event_dirty, 1, memory_order_release);
+}
+
+static void *vol_event_subscriber(void *arg)
+{
+    (void)arg;
+    if (!vol_lipc_ready() || !vol_lipc_set_event_callback || !vol_lipc_subscribe || !vol_lipc_event_name) {
+        if (!atomic_flag_test_and_set(&vol_event_warned))
+            fprintf(stderr, "audio: native LIPC audiod event symbols unavailable; using volume polling\n");
+        return NULL;
+    }
+    for (;;) {
+        void *client = vol_lipc_open();
+        int status = client ? vol_lipc_set_event_callback(client, vol_event_callback) : -1;
+        if (!status) status = vol_lipc_subscribe(client, vol_service);
+        if (!status) {
+            fprintf(stderr, "audio: subscribed to native audiod change events\n");
+            for (;;) sleep(60);
+        }
+        if (client) vol_lipc_close(client);
+        if (!atomic_flag_test_and_set(&vol_event_warned))
+            fprintf(stderr, "audio: native LIPC audiod subscription failed (%d); retrying while volume polling remains active\n", status);
+        sleep(5);
+    }
+}
+
+static void vol_event_worker_start(void)
+{
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, vol_event_subscriber, NULL)) {
+        if (!atomic_flag_test_and_set(&vol_event_warned))
+            fprintf(stderr, "audio: native LIPC audiod subscriber could not start; using volume polling\n");
+        return;
+    }
+    pthread_detach(thread);
+}
+
+int audio_volume_event_pending(void)
+{
+    pthread_once(&vol_event_once, vol_event_worker_start);
+    return atomic_exchange_explicit(&vol_event_dirty, 0, memory_order_acq_rel);
 }
 #endif
 

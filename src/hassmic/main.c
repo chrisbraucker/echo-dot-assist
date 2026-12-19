@@ -4366,7 +4366,8 @@ int core_led_has_auto(void)
 }
 
 /* Anything may move MainVolume behind our back (audio_manager_set_prop, a stock daemon, the stock keys when -V), and
- * TTSVolume does not follow by itself: replies would then play at the old volume.  Poll both every 2 s: a changed
+ * TTSVolume does not follow by itself: replies would then play at the old volume.  Cheesecake's audiod notifications
+ * request an immediate authoritative reread; retain the 2 s poll as recovery if an event is missed.  A changed
  * MainVolume is the user's wish and is adopted (Home Assistant and Music Assistant are told, no LED), a strayed TTSVolume
  * is pulled back to what it should be (mix_target); while the volumes are separate MainVolume is not the volume and is
  * pulled back too.
@@ -4444,7 +4445,11 @@ static void *volume_led_thread(void *arg)
     int tick = 0;
     (void)arg;
     while (!atomic_load(&quit)) {
-        if (++tick % 10 == 0) { volume_sync(); music_volume_write(); }
+        int volume_sync_due = ++tick % 10 == 0;
+#if defined(NATIVE_AUDIO_LIPC)
+        volume_sync_due |= audio_volume_event_pending();
+#endif
+        if (volume_sync_due) { volume_sync(); music_volume_write(); }
         fake_speaker();                                 /* tests only: at once, as btout.c tells it on the Echo */
         long long at = atomic_load(&vol_clear_at);
         if (at && mono_ms() >= at) {
