@@ -341,6 +341,17 @@ The AIPC `displayState` preflight read returned status 0 while Puffin was stoppe
 The [capture](../../../research/capability-evaluations/display-aplt-setvalue-20261219T142547Z/) preserves the exact payloads, sampled frames, status, and time-scoped receiver log.
 The nonfatal `ScheduledConditionVariable::wait_for - Invalid duration received` warning recurred during the render.
 
+### A-to-B glyph delta confirmation (2026-12-19)
+
+The `aplt-setvalue-glyph-smoke` mode rendered the centered glyph `A`, then sent the same matching-token `SetValue` command to replace it with `B` while sampling the three AW21036 frame files every 400 ms.
+DisplayD logged `RenderAPLTDocument` and created active priority-5 session 16 at epoch 1797692149.254, then logged receipt of `ExecuteAPLTCommands` at 1797692152.250.
+Frame samples 2–5 were stable for `A`; samples 6–17 were stable for `B`, and the transition changed exactly five channels in `frame_1`, with three changing from 0 to `0x2a` and two changing from `0x2a` to 0.
+The stock glyph map gives `A` 12 lit positions and `B` 13, with three positions added and two removed, matching the observed channel-change counts and supporting the `SetValue` text update beyond a generic frame change.
+The physical channel ordering has not been recovered, so this is not a pixel-by-pixel decode of the displayed `B` glyph.
+The session completed at epoch 1797692160.149, about 10.9 seconds after render and 7.9 seconds after Execute, consistent with the 10-second idle timeout not being refreshed by the command.
+After timeout, frame channels 0 and 1 matched the initial clock sample and channel 2 differed; the difference was not isolated from clock/frame timing.
+The [capture](../../../research/capability-evaluations/display-aplt-setvalue-glyph-20261219T145548Z/) contains the sampled frames, event log, payloads, status, and frame comparison.
+
 ### Native time display path recovered (2026-11-30)
 
 The pinned `displayd` contains a native `TimeDisplayService` that reads local time itself and schedules its next frame update at a one-second interval.
