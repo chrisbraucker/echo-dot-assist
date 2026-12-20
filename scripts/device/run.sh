@@ -25,9 +25,20 @@ stop_hassmic() {
     while [ $i -lt 30 ] && kill -0 "$child" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
     kill -TERM "$child" 2>/dev/null
 }
+clock_main=$D/main.sh
+clock_pid=
+if [ -f "$clock_main" ]; then
+    HASSMIC_DIR=$D sh "$clock_main" clock >> "$D/clock-setter.log" 2>&1 & clock_pid=$!
+fi
+stop_clock() {
+    [ -n "$clock_pid" ] || return 0
+    kill -TERM "$clock_pid" 2>/dev/null
+    wait "$clock_pid" 2>/dev/null
+    clock_pid=
+}
 while :; do
     run_hassmic "$@" & child=$!
-    trap 'stop_hassmic; wait "$child" 2>/dev/null; exit 0' INT TERM HUP
+    trap 'stop_hassmic; wait "$child" 2>/dev/null; stop_clock; exit 0' INT TERM HUP
     restart=
     while kill -0 "$child" 2>/dev/null; do
         if [ -f "$D/state/artifacts/request" ]; then
@@ -45,5 +56,5 @@ while :; do
         sleep 1
     done
     wait "$child"; rc=$?
-    [ -n "$restart" ] || exit "$rc"
+    [ -n "$restart" ] || { stop_clock; exit "$rc"; }
 done

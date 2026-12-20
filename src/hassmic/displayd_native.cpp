@@ -100,6 +100,23 @@ bool power_event(int on)
            wrapper->sendEvent(static_cast<AipcWrapperEvents>(1), name, payload);
 }
 
+bool timezone_event(const char *zone)
+{
+    AipcPayload payload{std::string()};
+    std::string name("TimezoneChanged");
+    return wrapper && payload.addStringParam(name, false) && payload.addStringParam(zone, false) &&
+           wrapper->sendEvent(static_cast<AipcWrapperEvents>(1), name, payload);
+}
+
+bool time_format_event(int hours24)
+{
+    AipcPayload payload{std::string()};
+    std::string name("TimeFormatChanged");
+    return wrapper && payload.addStringParam(name, false) &&
+           payload.addStringParam(hours24 ? "24_HOURS" : "12_HOURS", false) &&
+           wrapper->sendEvent(static_cast<AipcWrapperEvents>(1), name, payload);
+}
+
 bool start_events_locked()
 {
     if (events_started) return 1;
@@ -150,6 +167,18 @@ extern "C" int displayd_native_power(int on)
 {
     std::lock_guard<std::mutex> guard(native_mutex);
     try { return (on == 0 || on == 1) && start_events_locked() && power_event(on); } catch (...) { return 0; }
+}
+
+extern "C" int displayd_native_timezone(const char *zone)
+{
+    std::lock_guard<std::mutex> guard(native_mutex);
+    try { return zone && start_events_locked() && timezone_event(zone); } catch (...) { return 0; }
+}
+
+extern "C" int displayd_native_time_format(int hours24)
+{
+    std::lock_guard<std::mutex> guard(native_mutex);
+    try { return (hours24 == 0 || hours24 == 1) && start_events_locked() && time_format_event(hours24); } catch (...) { return 0; }
 }
 
 extern "C" int displayd_native_brightness(int value, int cause)

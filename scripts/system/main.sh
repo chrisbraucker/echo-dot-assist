@@ -59,7 +59,7 @@ svc_stop() {
         sleep 0.5; i=$((i + 1))
     done
 }
-[ -f $CONF ] || exit 0
+[ -f $CONF ] || [ "$1" = clock ] || exit 0
 # Without the model's facts the satellite cannot start, but the firewall needs none of them: it must go up regardless.
 if [ ! -f $D/device.conf ]; then
     say "== $D/device.conf missing: no satellite" >> $LOG
@@ -69,8 +69,7 @@ fi
 . $D/device.conf
 # Root runs what this file says, and ADB_WIFI in it opens a root shell: nobody else may write it.  "adb push" leaves it
 # writable for everyone (seen on two of three Echos), and hassmic faces the network.
-chown root:root $CONF; chmod 644 $CONF
-. $CONF
+if [ -f $CONF ]; then chown root:root $CONF; chmod 644 $CONF; . $CONF; fi
 
 # uxeventd plays the "ready for setup" voice prompts and the orange setup spinner on an unregistered device.  hassmic drives
 # LEDs (ledctrl) and earcons itself, so it goes.  Stopped before "class_start main" it never starts (SVC_DISABLED).
@@ -238,6 +237,10 @@ clock_set() {
     now=$(( t + (ds * 100 + 1${up#*.} - 1${at#*.} + 50) / 100 )) was=$(date +%s)     # 1xx: centiseconds without octal
     if ! date -u @$now > /dev/null 2>&1 || [ $(( $(date +%s) - now )) -gt 2 ]; then echo "clock: could not be set"; return; fi
     hwclock -w -u 2>/dev/null
+    if [ "$(getprop init.svc.sntpd)" = running ] && command -v lipc-set-prop > /dev/null 2>&1; then
+        date_header=$(date -u '+Date: %a, %d %b %Y %H:%M:%S GMT' 2>/dev/null)
+        [ -z "$date_header" ] || lipc-set-prop -s com.lab126.sntp set_time "$date_header" > /dev/null 2>&1
+    fi
     first=; [ "$(getprop hassmic.clock.synced)" = 1 ] || first=1
     setprop hassmic.clock.from $src                 # before .synced: hassmic reads "synced" first, then whose
     setprop hassmic.clock.synced 1
@@ -1534,6 +1537,10 @@ if [ "$1" = firewall ]; then
         c=$(dd if=$p/cmdline bs=4096 count=1 2>/dev/null | tr '\0' ' ')
         case "$c" in *lockdown.sh*watch*) kill ${p#/proc/} 2>/dev/null;; esac
     done
+fi
+
+if [ "$1" = clock ]; then
+    while :; do clock_set; tz_set; sleep 1; done
 fi
 
 if [ "$MODE" = stock-online ]; then

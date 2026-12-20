@@ -1,12 +1,13 @@
 #include "displayd.h"
 #include "board.h"
+#include "clock.h"
 #include "displayd_native.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
 
-static int ready, power = 1, brightness = 50, adaptive = 1;
+static int ready, power = 1, brightness = 50, adaptive = 1, hours24;
 static pthread_mutex_t start_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int displayd_text_valid(const char *s, size_t *bytes)
@@ -72,11 +73,41 @@ int displayd_start(void)
 
 int displayd_present(void) { return displayd_start(); }
 
+int displayd_timezone(const char *zone)
+{
+    size_t n;
+    if (!board.displayd || !zone || !(n = strnlen(zone, 92)) || n > 91 ||
+        strspn(zone, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+./,:<>-") != n || !displayd_start()) return -1;
+#if defined(__ANDROID__) && defined(HASSMIC_DISPLAYD)
+    return displayd_native_timezone(zone) ? 0 : -1;
+#else
+    fake_call("timezone", zone); return 0;
+#endif
+}
+
+int displayd_time_format(int set)
+{
+    if (!displayd_start()) return -1;
+    if (set < 0) return hours24;
+    if (set > 1) return -1;
+#if defined(__ANDROID__) && defined(HASSMIC_DISPLAYD)
+    if (!displayd_native_time_format(set)) return -1;
+#else
+    { char v[8]; snprintf(v, sizeof v, "%d", set); fake_call("time_format", v); }
+#endif
+    return hours24 = set;
+}
+
 int displayd_on(int set)
 {
     if (!displayd_start()) return -1;
     if (set < 0) return power;
     if (set > 1) return -1;
+    if (set) {
+        char zone[128], countries[3][3]; const char *how;
+        if (clock_zone_info(zone, sizeof zone, &how, countries)) displayd_timezone(zone);
+        displayd_time_format(hours24);
+    }
 #if defined(__ANDROID__) && defined(HASSMIC_DISPLAYD)
     if (!displayd_native_power(set)) return -1;
 #else

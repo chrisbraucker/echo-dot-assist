@@ -514,6 +514,23 @@ Puffin restarted as PID 13606, DisplayD remained PID 1964, `displayState` read b
 The probe ran while global SELinux was Enforcing but the active policy marked `hassmic` permissive, so this confirms the target UID, groups, and domain path only under permissive-domain policy.
 No matrix sysfs writes or policy changes were made, and the complete output is retained in the [screen-gate capture](../../../research/capability-evaluations/display-gate-hassmic-20261219T114130Z/).
 
+### Hassmic clock readiness after restart (2026-12-20)
+
+The manual Cheesecake launcher at `/data/local/hassmic/run.sh` did not start the full root `main.sh`, so Hassmic's staged `state/clock` and `state/timezone` files were not consumed on that path.
+The launcher now starts `main.sh clock` as a root sidecar, reusing the existing freshness checks, system clock and RTC setter, and timezone setter without starting the firewall, Wi-Fi, or stock-service managers.
+After setting a fresh HA time, the helper asks the already-running `com.lab126.sntp` service to process its `set_time` property so SNTPD remains the source of DisplayD's `new_time` notification.
+Hassmic now publishes AIPC `TimezoneChanged` through its existing Puffin-identity wrapper when a valid zone arrives and before it turns the display gate on.
+This event matters because `persist.sys.timezone` alone does not satisfy DisplayD's timezone readiness gate.
+
+On the live device, the first staged clock sample was older than the existing ten-minute guard and was rejected.
+The sidecar consumed the staged `Europe/Berlin` zone and set `persist.sys.timezone` to that value.
+DisplayD logged receipt of `TimezoneChanged`, queued `TimeDisplayService` session 8, made it active, and rendered `14:22` followed by `14:23` frames.
+This confirms the Hassmic timezone event plus the already-ready SNTP time state restores the native clock after a Hassmic restart.
+The fresh HA clock handoff and SNTPD `set_time` event were not observed in this run, so the helper's fresh-sample path still needs runtime confirmation.
+
+Restarting DisplayD reloads `/system/etc/LEDSegmentConfig.json`; use `adb shell setprop ctl.restart displayd` from the root ADB shell.
+If DisplayD restarts while Hassmic remains up, the clock timezone is resent on the next display-on command or the next valid HA timezone update.
+
 ### Native volume overlay event (2026-11-30)
 
 Static strings identify `SpeakerVolumeSet`, `handleVolumeSetEvent`, `VolumeDisplayValidator`, and the source labels `LOCAL_API` and `DIRECTIVE`.
@@ -759,8 +776,9 @@ The [capture note](../../../research/capability-evaluations/display-native-smoke
 The persistent daemon still needs acceptance through its own web and ESPHome controls.
 Event return success means local AIPC queue acceptance, not independent confirmation that DisplayD received or rendered the request.
 
-Hassmic settings expose `display_on`, `display_adaptive_brightness`, `display_brightness`, and `display_text_timeout` on the Lights page.
-ESPHome lists the two switches and both number controls, plus a `matrix_display_text` service taking `text`.
+Hassmic settings expose `display_on`, `display_adaptive_brightness`, `display_brightness`, `display_text_timeout`, and `display_clock_24h` on the Lights page.
+The 24-hour clock toggle defaults to 12-hour mode, persists in Hassmic settings, and publishes `TimeFormatChanged("24_HOURS")` or `TimeFormatChanged("12_HOURS")`; Hassmic applies the selected value at startup and when the display is enabled.
+ESPHome lists three switches and both number controls, plus a `matrix_display_text` service taking `text`.
 The signed web endpoint is `POST /api/display/text` with JSON `{"text":"…"}`; both paths use the configurable `display_text_timeout` setting.
 Text is UTF-8 validated and limited to 255 bytes, and timeouts are limited to 1–300 seconds.
 The submitted APLT document uses DisplayD's `idleTimeout` in milliseconds and leaves the existing native content arbitration in place.
@@ -769,12 +787,12 @@ The display power control is a cached desired state because the adapter does not
 The registered `displayd` host test covers settings, signed web requests, UTF-8 validation, and ESPHome entities/service framing with a fake native adapter.
 The standalone on-device helper now validates the production adapter's native AIPC initialization, brightness getters/setters, UTF-8 rejection, and APLT queue path, but it does not exercise the persistent daemon, web requests, or ESPHome entities.
 
-Before implementing the native clock bridge, resolve these gates:
+The first native clock bridge is implemented and running on the diagnostic device.
+The remaining clock gates are:
 
-1. Verify the complete authenticated HA time path; a correctly formatted manual date through `sntpd:set_time` emitted `new_time`, and Puffin-identity `TimezoneChanged`, `TimeFormatChanged`, `displayStateChanged`, and `SpeakerVolumeSet` events have been received and exercised.
-2. Confirm the initial `displayState`, `TimeFormat`, and `Timezone` property values and how those values are restored after a DisplayD restart.
-3. Verify that Hassmic's root clock worker applies the authenticated HA timestamp and zone before the native notifications are sent.
-4. Verify Hassmic's integrated clock and physical-button volume path across cold boot, minute/time-zone boundaries, overlay return, and DisplayD restart without taking ownership of matrix sysfs.
+1. Observe a fresh authenticated HA time sample pass the root worker's freshness check and confirm that SNTPD emits `new_time` from its existing service identity.
+2. Confirm clock restoration after DisplayD restarts while Hassmic remains running and no display power toggle or HA timezone update follows.
+3. Verify Hassmic's integrated clock and physical-button volume path across cold boot, minute/time-zone boundaries, overlay return, and DisplayD restart without taking ownership of matrix sysfs.
 
 The native clock's readiness contract, physical clock output, screen on/off behavior, and three-second volume overlay are confirmed.
 The exact stock sequence for showing volume with the clock disabled remains unknown: the Alexa `DisplayPower` observer only drives the global screen gate, and the `SpeakerSettingsPublisher` callback only publishes `SpeakerVolumeSet`; the upstream volume interaction path still needs tracing for another transient wake or clock-suppression mechanism.
