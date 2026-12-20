@@ -15,7 +15,8 @@ The direct A2DP helper has only tested an idempotent disconnect while the route 
 The A2DP connect path now uses native LIPC in production, but a real connected-sink transition and playback have not been accepted.
 The 2026-12-19 on-device smoke test passed a native disconnect with an unpaired test address and confirmed `SPEAKER##` readback, but it does not prove a connected-sink transition.
 That diagnostic helper capture also contains repeated `getattr` AVC denials on a same-domain Unix stream socket; native reads and the setter still succeeded, so confirm production Hassmic's AVCs before changing policy.
-The live LASP helper has not yet completed a fresh-wake capture with valid AFE metadata, arbitration energies, and native stream-stop cleanup.
+The 2026-12-20 isolated LASP capture accepted COMPUTER with fresh LSB metadata, valid arbitration energies, and successful native metadata/getter/stop calls, but `InListeningMode` stayed false, so it did not prove a listening-state clear transition.
+The capture used the Cheesecake DSP receiver and also logged an AP `AUDIOALG` zero-frame warning; a stock Puffin positive control is still needed before treating either observation as an API failure.
 
 ## Operator test procedure
 
@@ -31,18 +32,16 @@ Restore the recorded volume, mute, EQ, route, privacy-latch, service, and policy
 From the workspace root, with Hassmic stopped, run `python3 research/run_cheesecake_audio_policy_probe.py --serial G0922N0632630280 --test-audiod-events` to check native event names, property readback, and restoration.
 Review the capture for `MainVolumeChanged`, `TTSVolumeChanged`, and `MuteChanged` from `com.doppler.audiod`.
 Then start the candidate Hassmic service and use the physical Volume buttons and Home Assistant once each to confirm ordinary volume control and any available display feedback.
-To exercise event-driven external adoption, use the staged helper path in the event probe's `session.json` and the staged `runas` binary to set MainVolume once through a second LIPC client running as `u:r:hassmic:s0`, with `separate_volumes` and `even_volume` both off.
-Use the same helper to set TTSVolume a few steps below its current target for the following TTSVolume check.
-Confirm the logged “changed outside” value and Hassmic's reported volume update within 500 ms, then set MainVolume back and verify the reverse change.
-Set TTSVolume to a different safe value through the second LIPC client and confirm Hassmic restores it to its target; this is expected behavior, not adoption.
+The event probe restores the tested properties and deletes its staged helpers before exit, so its recorded remote helper paths cannot be reused afterward.
+The production Hassmic event-reaction test still needs a freshly staged second LIPC client, with `separate_volumes` and `even_volume` both off, to set MainVolume once and TTSVolume once while Hassmic is running.
+Confirm MainVolume is adopted and logged as “changed outside” within 500 ms, while TTSVolume is restored to its target, then restore both baselines.
 If either separate-volume setting is on, record that configuration and expect external MainVolume to be restored rather than adopted.
 
 ### 2. Playback mute and physical privacy mute
 
-With Hassmic stopped, play a continuous, low-volume sample through the Echo speaker and have the operator listen throughout the check.
-Use the native `lipc-audio` helper staged by the event probe to set `Mute` to `1`, confirm the sample stops, then set it to `0` and confirm playback resumes.
-The probe records the helper path in `session.json`; invoke it through the staged `runas` binary with `set Mute 1` or `set Mute 0` under `u:r:hassmic:s0`.
-Repeat with Hassmic running and set `Mute` to `1` from a second LIPC client; Hassmic is expected to clear this global property on its volume-sync pass, so confirm playback resumes and the log records the clear.
+With Hassmic stopped, run `python3 research/run_cheesecake_playback_mute_test.py --serial G0922N0632630280` from the workspace root and listen through the timed Music sample.
+The runner stages its own native helper, toggles global playback `Mute` for two seconds, restores the baseline, and removes its staged files.
+The production-Hassmic check that sets `Mute` from a second LIPC client still needs a freshly staged helper; Hassmic is expected to clear this global property on its volume-sync pass, so confirm playback resumes and the log records the clear.
 Separately press the physical Mute button once and confirm the GPIO privacy state and button LED engage, then try one known wake request and confirm no microphone request reaches Home Assistant.
 Release physical Mute, repeat the wake request, and confirm the microphone path and request work again.
 Do not treat playback `Mute` as microphone privacy control or as proof that Hassmic directly controls the physical mute-button LED.
@@ -68,8 +67,9 @@ Stop if the native setter returns an error or the output route fails to restore,
 ### 5. Wake-word arbitration and stream-stop cleanup
 
 From the workspace root, run `python3 research/run_cheesecake_live_lasp_probe.py --serial G0922N0632630280 --timeout 90` with Puffin initially running, no Hassmic instance, the microphone unmuted, and the physical privacy latch released.
-After the runner confirms its temporary policy delta and reports that capture is ready, say the wake word once and follow with one short phrase.
+After the runner confirms its temporary policy delta and reports that capture is ready, say the wake word once; no assistant response is expected because the probe pauses Puffin and does not run Hassmic or forward an event to Home Assistant.
 Accept the helper-level API sequence only if the capture contains valid fresh AFE timestamps, a JSON reply with voice and ambient energies, an observed listening-state transition, and successful native stream-stop restoration without fallback.
+The latest capture meets the first two conditions and has successful LIPC stop status, but it does not meet the listening-transition condition, so it remains inconclusive pending the stock Puffin positive control.
 That runner exercises the firmware API through a diagnostic helper, so it does not alone accept Hassmic's production call path.
 With the candidate Hassmic build running and **Requests and wake words in detail** temporarily enabled, repeat one wake-word request and confirm the production log records the arbitration energies and the LASP state returns to idle after the request.
 Confirm a second wake-word request works without restarting Hassmic, and verify Puffin, the temporary policy, and microphone properties return to their recorded baseline.
