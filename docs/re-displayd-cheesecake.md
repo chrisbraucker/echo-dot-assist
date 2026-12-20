@@ -528,7 +528,9 @@ DisplayD logged receipt of `TimezoneChanged`, queued `TimeDisplayService` sessio
 This confirms the Hassmic timezone event plus the already-ready SNTP time state restores the native clock after a Hassmic restart.
 The fresh HA clock handoff and SNTPD `set_time` event were not observed in this run, so the helper's fresh-sample path still needs runtime confirmation.
 
-Restarting DisplayD reloads `/system/etc/LEDSegmentConfig.json`; use `adb shell setprop ctl.restart displayd` from the root ADB shell.
+Restarting DisplayD reloads `/system/etc/LEDSegmentConfig.json` when the path already resolves to the intended map; use `adb shell setprop ctl.restart displayd` from the root ADB shell.
+After pushing a replacement over the staged overlay file, stop DisplayD, wait for it to exit, unmount the target, relabel the staged file as `u:object_r:system_file:s0`, bind-mount it over `/system/etc/LEDSegmentConfig.json`, and start DisplayD, because the old bind mount stays attached to the replaced inode.
+No in-process reload signal was found in the inspected 8349 init declaration or binary strings, so the verified reload path is an init-managed service restart.
 If DisplayD restarts while Hassmic remains up, the clock timezone is resent on the next display-on command or the next valid HA timezone update.
 
 ### Native volume overlay event (2026-11-30)
@@ -593,6 +595,26 @@ The adaptive-brightness trace also recovered the internal `BrightnessValueDispla
 After the brightness request, DisplayD requested a priority-7 non-queueable session and logged “Displaying brightness value: 8” for slider value 80; the session completed after about three seconds and the clock resumed.
 During restoration, slider value 50 produced displayed value 5 in session 39 with the same priority and approximate duration.
 Only the 80-to-8 and 50-to-5 pairs were observed, so the general conversion rule is not established.
+
+### Brightness feedback caller trace and cause probe (2026-12-20)
+
+The focused Stage 2 AIPC trace places PuffinApp (PID 1139 in that capture) on the stock side of the brightness path.
+During the companion app's adaptive-mode change, PuffinApp sent `com.amazon.puffin.setAdaptiveBrightnessState` to DisplayD, after which DisplayD requested the priority-7 brightness session and logged value 8.
+DisplayD then published `brightnessSliderChanged 80` before PuffinApp sent `com.amazon.puffin.setUserBrightness` with brightness 80 and cause 2 (`LOCAL`).
+That ordering means the captured brightness overlay follows the adaptive-state request and is not evidence that the later local brightness setter creates the overlay by itself.
+
+Static inspection of the retained 8349 files places the companion-setting work in Puffin's Alexa capability agents: `PuffinApp` imports `DisplayBrightnessManager` and `AdaptiveBrightnessManager` from `libDisplayBrightnessChange.so` and `libAdaptiveBrightnessChange.so`, and contains callbacks named `onDisplayBrightnessSettingChanged` and `onAdaptiveBrightnessSettingChanged`.
+`PuffinApp` also links `libBrightnessControllerInterface.so`, whose native manager exposes the brightness setters that issue the DisplayD AIPC requests seen in the trace.
+The exact callback-to-request call graph is not fully recovered, but the live trace confirms PuffinApp as the sender and DisplayD as the renderer for this tested settings change.
+No separate explicit "show brightness value" request has been identified; DisplayD's own `BrightnessValueDisplayRequester` opens the transient render session as a side effect of the accepted brightness update and its cause.
+
+A temporary native probe ran as the Hassmic AIPC publisher while Hassmic was stopped, then restored Hassmic in ESPHome mode.
+With adaptive mode off, `setUserBrightness(80, 2)` updated the native getter to 80 but did not open a brightness-value display session.
+The same changed value with cause 1 (`CLOUD`) opened a priority-7 non-queueable session, logged display value 8, and returned to the native clock after about three seconds.
+DisplayD's native cause parser maps 0 to `INITIALIZATION`, 1 to `CLOUD`, 2 to `LOCAL`, 3 to `AMBIENT`, and other values to `OTHER`.
+The Hassmic web and ESPHome settings share `settings_set`, so changed manual brightness values now use cause 1 to request DisplayD's existing feedback session when adaptive mode is off.
+Startup restoration, unchanged values, and brightness changes while adaptive mode is on keep cause 2.
+This uses DisplayD's stock brightness renderer rather than a Hassmic-rendered number, though the local Hassmic request is represented to DisplayD with its `CLOUD` cause.
 
 The Stage 2 watcher recorded `SpeakerVolumeSet` with source `DIRECTIVE` and values 39, 31, and 44 during setup alongside `AlarmVolumeChanged` for those values.
 Those events were outside the focused syscall windows, so the source confirms an observed value for the event field but does not identify the originating caller or prove how DisplayD handled those instances.
@@ -773,19 +795,31 @@ No additional DisplayD-specific policy rule was needed for these calls, and the 
 The 2026-12-20 smoke helper also rejected malformed UTF-8, queued `Cheesecake 18 °C — naïve ☀️` with a 3000 ms timeout, and observed DisplayD complete the APLT session before restoring its clock session.
 An `enforce hassmic` candidate without the broad allow rule failed during AIPC initialization at `/dev/aipc/6/ss` and EventMgr publish-handle setup.
 The [capture note](../../../research/capability-evaluations/display-native-smoke-20261220/capture.md) records the passing candidate, failed candidate, and limits of the visual check.
-The persistent daemon still needs acceptance through its own web and ESPHome controls.
+The operator has confirmed display control and text rendering from the persistent Hassmic Web UI on the device.
+The new editable Home Assistant text entity has host-side protocol coverage and still needs an on-device Home Assistant check.
 Event return success means local AIPC queue acceptance, not independent confirmation that DisplayD received or rendered the request.
 
 Hassmic settings expose `display_on`, `display_adaptive_brightness`, `display_brightness`, `display_text_timeout`, and `display_clock_24h` on the Lights page.
 The 24-hour clock toggle defaults to 12-hour mode, persists in Hassmic settings, and publishes `TimeFormatChanged("24_HOURS")` or `TimeFormatChanged("12_HOURS")`; Hassmic applies the selected value at startup and when the display is enabled.
-ESPHome lists three switches and both number controls, plus a `matrix_display_text` service taking `text`.
-The signed web endpoint is `POST /api/display/text` with JSON `{"text":"…"}`; both paths use the configurable `display_text_timeout` setting.
+ESPHome exposes a `matrix_display_text` text entity for direct Home Assistant entry and retains the `matrix_display_text(text)` action for automations.
+The signed web endpoint is `POST /api/display/text` with JSON `{"text":"…"}`; all three paths use the configurable `display_text_timeout` setting.
 Text is UTF-8 validated and limited to 255 bytes, and timeouts are limited to 1–300 seconds.
 The submitted APLT document uses DisplayD's `idleTimeout` in milliseconds and leaves the existing native content arbitration in place.
 Unicode code points are accepted as input, but the stock matrix font has a finite glyph set, so unsupported characters may not render as supplied.
 The display power control is a cached desired state because the adapter does not yet subscribe to an authoritative current-state property.
-The registered `displayd` host test covers settings, signed web requests, UTF-8 validation, and ESPHome entities/service framing with a fake native adapter.
-The standalone on-device helper now validates the production adapter's native AIPC initialization, brightness getters/setters, UTF-8 rejection, and APLT queue path, but it does not exercise the persistent daemon, web requests, or ESPHome entities.
+The registered `displayd` host test covers settings, signed web requests, UTF-8 validation, and ESPHome entity/service framing with a fake native adapter.
+The standalone on-device helper validates the production adapter's native AIPC initialization, brightness getters/setters, UTF-8 rejection, and APLT queue path, but it does not exercise Home Assistant's text entity or service against the physical device.
+
+### Hassmic volume feedback
+
+Hassmic now publishes the recovered `SpeakerVolumeSet(level, "LOCAL_API")` event after an actual volume change.
+The shared `core_set_volume` path covers the main volume used by the physical buttons, Web UI, ESPHome media player, Sendspin, and Bluetooth absolute-volume updates.
+Independent volume changes from physical buttons, the Web UI, and ESPHome also publish their changed assistant, sounds, timer, or call level.
+Startup restoration does not publish an event for the independent levels.
+The Wyoming protocol has no volume-control command, so there is no Wyoming volume setter to wire.
+DisplayD owns the temporary numeral session and its roughly three-second return to the clock.
+`SpeakerVolumeSet` does not wake the display when its screen gate is off, so the existing native behavior remains visible only while DisplayD's gate is on.
+The persistent daemon and on-device event delivery for these newly wired Hassmic paths have not yet been checked.
 
 The first native clock bridge is implemented and running on the diagnostic device.
 The remaining clock gates are:

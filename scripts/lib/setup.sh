@@ -965,7 +965,7 @@ install_satellite() {
     fixed_ask
     firmware_accept || return 1
     if [ "$INSTALL" = cheesecake-ubi ]; then
-        satellite_running || { info "Cheesecake installs Hassmic in its offline SquashFS image; build it with cheesecake-os-builder and install it through Firebreak (devices/cheesecake/README.md)."; return 1; }
+        satellite_running || { info "Cheesecake installs Hassmic from a Firebreak layer over its 8349 SquashFS image (devices/cheesecake/README.md)."; return 1; }
         info "Cheesecake's Hassmic image is already installed; its read-only SquashFS is left unchanged."
     elif [ "$INSTALL" = boot ]; then   # in the foreground: a new boot image may need the power replugged (install-boot.sh)
         live "Installing (the Echo reboots)" bash -o pipefail -c "scripts/install-system.sh 2>&1 | tee -a '$LOG'" || return 1

@@ -4155,6 +4155,11 @@ static void handle(int fd)
         core_identify();
         respond_sjson(fd, &r, 200, "{\"identify\":true}");
     }
+    else if (!strcmp(r.method, "POST") && !strcmp(r.path, "/api/privacy/engage")) {
+        if (!signed_ok(&r, 1)) { respond_json(fd, 401, "{\"error\":\"not logged in\"}"); free(r.body); return; }
+        int rc = core_privacy_engage();
+        respond_sjson(fd, &r, rc ? 503 : 200, rc ? "{\"error\":\"hardware privacy could not be engaged\"}" : "{\"engaged\":true}");
+    }
     else if (!strcmp(r.method, "POST") && !strcmp(r.path, "/api/note")) {         /* body: the note, empty clears it */
         char o[NOTE_MAX * 2 + 24], nt[NOTE_MAX * 2 + 8];
         if (!signed_ok(&r, 1)) { respond_json(fd, 401, "{\"error\":\"not logged in\"}"); free(r.body); return; }

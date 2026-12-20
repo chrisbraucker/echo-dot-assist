@@ -275,7 +275,7 @@ static const struct setting table[NSET] = {
     /* earsup.c; experimental: a card of the page's Features, but no feature: it has no entities, and switching a
      * feature makes Home Assistant reconnect */
     [WAKE_SOUND_REMOVAL] = { "wake_sound_removal", "Wake sound removal (experimental)", "Features", NULL, S_BOOL, 0, 1, 1, 0 },
-    [MUTE]        = { "mute", "Mute", "Voice", NULL, S_BOOL, 0, 1, 0, 0 },            /* what the Echo is doing right now */
+    [MUTE]        = { "mute", "Mute", "Voice", NULL, S_BOOL, 0, 1, 0, 0 },            /* the software mute switch, separate from hardware privacy */
     [DND]         = { "do_not_disturb", "Do not disturb", "Voice", NULL, S_BOOL, 0, 1, 0, 0 },
     [TIMER_RING]  = { "timer_ring", "Timers ring for", "Voice", "s", S_INT, 0, 600, 1, 0 },     /* 0: until stopped */
     /* main.c keeps it (default: stock's timer tone, core_timer_sound_default); an uploaded sound stays on its Echo
@@ -681,7 +681,7 @@ int settings_get(const struct setting *s)
     case SCR_ADJUST: return backlight_adjust;
     case DISPLAY_ON: return displayd_on(-1) > 0;
     case DISPLAY_ADAPTIVE: return displayd_adaptive(-1);
-    case DISPLAY_LEVEL: return displayd_brightness(-1);
+    case DISPLAY_LEVEL: return displayd_brightness(-1, 2);
     case DISPLAY_TEXT_TIMEOUT: return display_text_timeout;
     case DISPLAY_CLOCK_24H: return display_clock_24h;
     case SCR_COLOUR: { int v = colour_actual(); return v >= 0 ? v : adaptive_colour; }
@@ -790,7 +790,11 @@ static void put(enum id i, int v)
     case VOL_SPLIT: core_separate_volumes(v); break;
     case VOL_EVEN: core_even_volume(v); break;
     case ASSIST_LINK: case SOUNDS_LINK: case TIMER_LINK: case CALL_LINK: core_kind_linked((i - ASSIST_LINK) / 3, v); break;
-    case ASSIST_LEVEL: case SOUNDS_LEVEL: case TIMER_LEVEL: case CALL_LEVEL: core_kind_volume((i - ASSIST_LINK) / 3, v); break;
+    case ASSIST_LEVEL: case SOUNDS_LEVEL: case TIMER_LEVEL: case CALL_LEVEL: {
+        int k = (i - ASSIST_LINK) / 3, was = core_kind_volume(k, -1), now = core_kind_volume(k, v);
+        if (!loading && now != was) displayd_volume(now);
+        break;
+    }
     case ASSIST_OFFSET: case SOUNDS_OFFSET: case TIMER_OFFSET: case CALL_OFFSET: core_set_kind_offset((i - ASSIST_LINK) / 3, v); break;
     case BAND: ring_band_rows(v); break;
     case MUSIC_PAGE: screen_music_page(v); break;
@@ -994,7 +998,7 @@ void settings_load(void)
     if (!led_auto) { if (led_level >= 0) core_led_brightness(led_level); else core_led_auto(0); }
     core_mic_level(mic_level);
     if (displayd_present()) {
-        if (saved_display_brightness >= 1) displayd_brightness(saved_display_brightness);
+        if (saved_display_brightness >= 1) displayd_brightness(saved_display_brightness, 2);
         if (saved_display_adaptive >= 0) displayd_adaptive(saved_display_adaptive);
         displayd_time_format(display_clock_24h);
         displayd_on(saved_display_on >= 0 ? saved_display_on : 1);
@@ -1094,9 +1098,11 @@ int settings_set(const char *name, const char *value, char *err, size_t errsz)
      * folder first, before it is refused; P4 of a review of 7be9343) */
     if (parse(s, value, &v) && (s - table != WAKE_ENGINE || (core_wake_engines_fresh(), parse(s, value, &v)))) { snprintf(err, errsz, "%s: \"%s\" is not a value it takes", name, value); return -1; }
     int was = settings_get(s);
+    /* DisplayD only emits its brightness-value session for the cloud cause. */
+    int brightness_cause = v != was && s - table == DISPLAY_LEVEL && displayd_adaptive(-1) == 0 ? 1 : 2;
     if ((s - table == DISPLAY_ON && displayd_on(v) < 0) ||
         (s - table == DISPLAY_ADAPTIVE && displayd_adaptive(v) < 0) ||
-        (s - table == DISPLAY_LEVEL && displayd_brightness(v) < 0) ||
+        (s - table == DISPLAY_LEVEL && displayd_brightness(v, brightness_cause) < 0) ||
         (s - table == DISPLAY_CLOCK_24H && displayd_time_format(v) < 0)) {
         snprintf(err, errsz, "%s: DisplayD did not accept the request", name); return -1;
     }

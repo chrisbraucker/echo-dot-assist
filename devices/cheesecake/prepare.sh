@@ -53,7 +53,7 @@ rollback() {
 [ ! -L "$B/ota" ] || fail "$B/ota is a symlink"
 mkdir -p "$B/ota" "$STATE" "$WIFI" || fail "cannot create state directories"
 chown 0:0 "$B" "$B/ota" "$WIFI" && chmod 755 "$B" "$B/ota" "$WIFI" || fail "cannot secure root directories"
-. /hassmic/device.conf
+. /system/hassmic/device.conf
 ROLLBACK=${ROLLBACK:-$B/rollback}
 [ "$INSTALL" = cheesecake-ubi ] && [ "$ROLLBACK" = "$B/rollback" ] || fail "unexpected Cheesecake rollback mode or path"
 [ ! -L "$ROLLBACK" ] || fail "$ROLLBACK is a symlink"
@@ -96,10 +96,10 @@ if [ "$mode" != stock-online ]; then
 fi
 
 if [ "$mode" = stock-online ]; then
-    timeout -k 5 60 sh /hassmic/lockdown.sh ota-only >> "$LOG" 2>&1 || fail "stock-online firewall setup failed"
+    timeout -k 5 60 sh /system/hassmic/lockdown.sh ota-only >> "$LOG" 2>&1 || fail "stock-online firewall setup failed"
     setprop hassmic.debug.stock 1 || fail "cannot enable stock services"
 else
-    timeout -k 5 60 sh /hassmic/lockdown.sh >> "$LOG" 2>&1 || fail "firewall setup failed"
+    timeout -k 5 60 sh /system/hassmic/lockdown.sh >> "$LOG" 2>&1 || fail "firewall setup failed"
 fi
 
 setprop hassmic.storage.ready 1 || fail "cannot signal storage readiness"

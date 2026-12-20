@@ -87,6 +87,7 @@
 #include "sound.h"
 #include "whisper.h"
 #include "settings.h"
+#include "displayd.h"
 #include "sources.h"
 #include "update.h"
 #include "web.h"
@@ -1717,9 +1718,21 @@ int core_soft_mute(int set)
         soft_mute = set;
         fprintf(stderr, "soft mute: %d%s\n", set, !set && buttons_muted() ? " (hardware latch still on: only the button releases it)" : "");
         mute_update(was, satellite_running);            /* quiet when the saved setting is restored at start */
-        if (!set && buttons_muted() && connected && proto->mute_changed) proto->mute_changed(1);   /* switch bounces back */
+        if (!set && buttons_muted() && connected && proto->mute_changed) proto->mute_changed(1);   /* publish soft state while hardware still mutes */
     }
     return soft_mute;
+}
+
+int core_privacy_engage(void)
+{
+    if (!board.privacy_enable) return -1;
+    int fd = open(board.privacy_enable, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) { fprintf(stderr, "privacy latch: cannot open enable path: %s\n", strerror(errno)); return -1; }
+    ssize_t n = write(fd, "1\n", 2); int e = errno;
+    close(fd);
+    if (n != 2) { errno = n < 0 ? e : EIO; fprintf(stderr, "privacy latch: cannot engage: %s\n", strerror(errno)); return -1; }
+    fprintf(stderr, "privacy latch: hardware engagement requested\n");
+    return 0;
 }
 
 void core_mic_level(int dbfs)
@@ -4028,6 +4041,7 @@ int core_call_volume(int v)
         else if (kinds[VOL_CALLS].linked) { if (v != kind_volume(VOL_CALLS)) core_set_volume(v - kinds[VOL_CALLS].offset); }
         else if (v != kinds[VOL_CALLS].level) {
             kinds[VOL_CALLS].level = v; mix_apply(); volume_led(v, 0);
+            displayd_volume(v);
             LOGT(LOG_MUSIC, "volume: calls %d\n", v);
             settings_save(); core_settings_changed();
         }
@@ -4067,8 +4081,10 @@ void core_speaker_volume(int pct)
 static void level_step(int k, int dir)
 {
     static const char *const what[VOL_KINDS] = { "assistant", "sounds", "timers", "calls" };
+    int was = kinds[k].level;
     int v = kinds[k].level = clamp100((kinds[k].level + 5) / 10 * 10 + dir * 10);
     mix_apply();
+    if (v != was) displayd_volume(v);
     volume_led(v, k == VOL_ASSISTANT);
     LOGT(LOG_MUSIC, "volume: %s %d\n", what[k], v);
     settings_save();
@@ -4155,9 +4171,11 @@ static void volume_led(int v, int assistant)
 
 void core_set_volume(int v)
 {
+    int was = core_volume();
     volume = clamp100(v);
     if (!stream_owns_volume() && speaker_mode == SPEAKER_NONE) music_volume_keep();
     mix_apply();
+    if (volume != was) displayd_volume(volume);
     volume_led(volume, 0);
     LOGT(LOG_MUSIC, "volume: %d\n", volume);
     if (connected && proto->volume_changed) proto->volume_changed(volume);

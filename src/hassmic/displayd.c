@@ -116,7 +116,7 @@ int displayd_on(int set)
     return power = set;
 }
 
-int displayd_brightness(int set)
+int displayd_brightness(int set, int cause)
 {
     if (!displayd_start()) return -1;
     if (set < 0) {
@@ -125,11 +125,11 @@ int displayd_brightness(int set)
 #endif
         return brightness;
     }
-    if (set > 100) return -1;
+    if (set > 100 || (cause != 1 && cause != 2)) return -1;
 #if defined(__ANDROID__) && defined(HASSMIC_DISPLAYD)
-    if (!displayd_native_brightness(set, 2)) return -1;
+    if (!displayd_native_brightness(set, cause)) return -1;
 #else
-    { char v[8]; snprintf(v, sizeof v, "%d", set); fake_call("brightness", v); }
+    { char v[32]; snprintf(v, sizeof v, "%d cause %d", set, cause); fake_call("brightness", v); }
 #endif
     return brightness = set;
 }
@@ -165,5 +165,15 @@ int displayd_render(const char *text, int timeout_seconds)
     for (size_t i = 0; i < n; i++) { snprintf(p, 3, "%02x", (unsigned char)symbols[i]); p += 2; }
     { char v[520]; snprintf(v, sizeof v, "%d %s", timeout_seconds, hex); fake_call("render", v); }
     free(hex); return 0;
+#endif
+}
+
+int displayd_volume(int level)
+{
+    if (level < 0 || level > 100 || !displayd_start()) return -1;
+#if defined(__ANDROID__) && defined(HASSMIC_DISPLAYD)
+    return displayd_native_volume(level) ? 0 : -1;
+#else
+    { char v[8]; snprintf(v, sizeof v, "%d", level); fake_call("volume", v); return 0; }
 #endif
 }

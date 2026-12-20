@@ -117,6 +117,15 @@ bool time_format_event(int hours24)
            wrapper->sendEvent(static_cast<AipcWrapperEvents>(1), name, payload);
 }
 
+bool volume_event(int level)
+{
+    AipcPayload payload{std::string()};
+    std::string name("SpeakerVolumeSet");
+    return wrapper && payload.addStringParam(name, false) && payload.addIntParam(level) &&
+           payload.addStringParam("LOCAL_API", false) &&
+           wrapper->sendEvent(static_cast<AipcWrapperEvents>(1), name, payload);
+}
+
 bool start_events_locked()
 {
     if (events_started) return 1;
@@ -181,10 +190,16 @@ extern "C" int displayd_native_time_format(int hours24)
     try { return (hours24 == 0 || hours24 == 1) && start_events_locked() && time_format_event(hours24); } catch (...) { return 0; }
 }
 
+extern "C" int displayd_native_volume(int level)
+{
+    std::lock_guard<std::mutex> guard(native_mutex);
+    try { return level >= 0 && level <= 100 && start_events_locked() && volume_event(level); } catch (...) { return 0; }
+}
+
 extern "C" int displayd_native_brightness(int value, int cause)
 {
     std::lock_guard<std::mutex> guard(native_mutex);
-    try { return start_brightness_locked() && value >= 1 && value <= 100 && cause == 2 && set_user(manager.get(), value, cause); } catch (...) { return 0; }
+    try { return start_brightness_locked() && value >= 1 && value <= 100 && (cause == 1 || cause == 2) && set_user(manager.get(), value, cause); } catch (...) { return 0; }
 }
 
 extern "C" int displayd_native_adaptive(int on, int cause)

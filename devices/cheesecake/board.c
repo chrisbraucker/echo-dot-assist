@@ -13,6 +13,7 @@ const struct board board = {
     .keypad = "name:gpio-keys",
     .privacy_input = "name:gpio-privacy-state",
     .privacy_state = "/sys/devices/platform/gpio-privacy/state",
+    .privacy_enable = "/sys/bus/platform/drivers/gpio-privacy/gpio-privacy/enable",
     .privacy_latch = 1,
 
     /* Raw HCI smoke scan works under permissive Hassmic; enforcing access and higher-level Bluetooth paths remain unverified. */

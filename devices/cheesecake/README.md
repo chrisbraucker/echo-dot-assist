@@ -7,29 +7,43 @@ The rooted 8349 system image supplies the ARM32 libraries, mixer/Pryon assets, s
 ## Build and installation
 
 `device.conf` selects `INSTALL=cheesecake-ubi` because the system image is immutable SquashFS.
-The generic ext4 installer refuses this mode; build the image with `cheesecake-os-builder` and install the system image through Firebreak.
-The image candidate contains `system_a` only and expects an already rooted compatible boot chain and a working B-slot recovery path.
+The generic ext4 installer refuses this mode; the normal release workflow builds a signed bundle and a Firebreak layer from it.
+The layer places runtime files under `/system/hassmic`, imports `init.hassmic.rc`, and pins the stock base to 8349 from `FIRMWARE_FILE`.
+
+For a device that must start from stock 8349, use Firebreak's restore command first, then unlock with the release's `hassmic-cheesecake-overlay.zip`:
+
+```sh
+uv run firebreak stock --device cheesecake 8349
+uv run firebreak unlock --device cheesecake --overlay /path/to/hassmic-cheesecake-overlay.zip
+```
+
+The Cheesecake `stock` route is implemented but has not been run on Cheesecake hardware.
+It restores and verifies `system`, `boot`, and U-Boot on both slots, but does not rewrite or verify every other partition.
+The OTA survey found the remaining surveyed firmware images identical across supported builds; that does not prove an unknown device's current bytes.
+After `unlock`, slot A contains the rooted 8349 system with Hassmic and slot B contains recovery, so the installed device is not literally stock on every partition.
 Keep the firmware pin until the port is explicitly checked against a different build.
 
 ## Runtime status
 
 A rooted 8349 diagnostic image and Hassmic runtime have booted on the test device.
-Device trials have exercised Hassmic in ESPHome and Wyoming modes, including audio capture/playback, Wi-Fi, buttons, Bluetooth, timers, volume and mute controls.
-Those results establish a useful bring-up baseline, not complete Cannoli parity or release acceptance.
+The operator reports that Cheesecake now supports the features that work on Cannoli, including display controls, and that most audio settings use native LIPC.
+The display UI includes clock, adaptive brightness, manual brightness, timeout, and text rendering, while Home Assistant now receives a writable Matrix text entity and keeps the text action for automations.
+The Firebreak layer and first release image still need device acceptance.
 
-The current feature work is to close the Cannoli parity checklist before integrating Cheesecake-specific APIs.
-The display and temperature services have proven useful native interfaces, while ring animation installation, stable service ownership, exact SELinux permissions, and several Bluetooth/audio routes still need product-image acceptance.
-Presence, tap gestures, and additional display content remain follow-on Cheesecake features.
+The current stage is to validate the 8349 Firebreak layer on hardware.
+The layer policy follows Cannoli's current permissive root model for this stage; privilege reduction remains a later hardening pass.
+The older Cheesecake builder also patched stock init triggers using `hassmic.debug.stock`; Firebreak layers leave those triggers stock.
+Check normal startup and `stock-online` mode during first layer acceptance.
 
 ## Image update and ring resources
 
-The candidate runtime keeps the immutable `/hassmic` image as a fallback and stores signed updates and promotion pointers under `/data/local/hassmic/ota`.
+The candidate runtime keeps the immutable `/system/hassmic` image as a fallback and stores signed updates and promotion pointers under `/data/local/hassmic/ota`.
 A self-tested update can become the data-backed factory version, and boot/network checks can roll back to the prior reached version or the image copy.
 Generated ring animations use a persistent `/data` store mounted over `/system/etc/led-resources`.
 Neither the update/rollback lifecycle nor the ring-resource mount has been accepted on the product image, so treat them as candidate behavior.
 
-The product image does not replace `boot_a` or `uboot_a`.
-The install and restore path must retain its per-device backup and verified recovery preconditions.
+The Firebreak layer route writes the rooted 8349 `system_a`, stock 8349 `boot_a`, and rooted `uboot_a`; slot B becomes recovery.
+Keep Firebreak's per-device backup and recovery preconditions for install and restore.
 
 ## Build profile
 

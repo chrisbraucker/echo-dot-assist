@@ -19,7 +19,7 @@ cd "$(dirname "$0")/.."
 . scripts/lib/device.sh; device_load adb
 case "$INSTALL" in
     cannoli-ubi) die "Cannoli uses a UBI/SquashFS firmware ZIP: see devices/cannoli/README.md. This ext4 installer cannot install or uninstall it.";;
-    cheesecake-ubi) die "Cheesecake uses the offline SquashFS image built by cheesecake-os-builder: see devices/cheesecake/README.md. This ext4 installer cannot install or uninstall it.";;
+    cheesecake-ubi) die "Cheesecake uses a Firebreak layer over its 8349 SquashFS image: see devices/cheesecake/README.md. This ext4 installer cannot install or uninstall it.";;
 esac
 . scripts/lib/build.sh
 [ "$INSTALL" = boot ] && exec sh scripts/install-boot.sh "$@"         # checkers: no A/B, the policy in boot.img
