@@ -296,15 +296,21 @@ static void route_tests(void)
 
     FakeLipcReset();
     pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);
-    audio_a2dp_route(1, 0x001122334455ULL, "Test");
+    int route_status = audio_a2dp_route(1, 0x001122334455ULL, "Test");
     pthread_mutex_lock(&spawn_lock);
-    check(core_run_count == 0 && !strcmp(FakeLipcGetOutputDevice(), "BT##Test") && FakeLipcStringGetCalls() == 1 &&
+    check(route_status == 0 && core_run_count == 0 && !strcmp(FakeLipcGetOutputDevice(), "BT##Test") && FakeLipcStringGetCalls() == 1 &&
           FakeLipcStringSetCalls() == 1 && !strcmp(FakeLipcA2dpRequest(), "1:001122334455"),
           "route connect uses native LIPC and polls OutputDevice");
     pthread_mutex_unlock(&spawn_lock);
-    audio_a2dp_route(0, 0x001122334455ULL, "Test");
-    check(!strcmp(FakeLipcGetOutputDevice(), "SPEAKER##") && !strcmp(FakeLipcA2dpRequest(), "0:001122334455"),
+    route_status = audio_a2dp_route(0, 0x001122334455ULL, "Test");
+    check(route_status == 0 && !strcmp(FakeLipcGetOutputDevice(), "SPEAKER##") && !strcmp(FakeLipcA2dpRequest(), "0:001122334455"),
           "native route disconnect returns to the Echo speaker");
+
+    FakeLipcReset(); FakeLipcHoldOutputDevice(1);
+    route_status = audio_a2dp_route(1, 0x001122334455ULL, "Test");
+    check(route_status == -1 && !strcmp(FakeLipcGetOutputDevice(), "SPEAKER##") &&
+          !strcmp(FakeLipcA2dpRequest(), "1:001122334455"),
+          "native route connect reports failure when OutputDevice does not move");
 
     FakeLipcReset(); FakeLipcFailStringSet(1);
     pthread_mutex_lock(&spawn_lock); core_run_count = 0; pthread_mutex_unlock(&spawn_lock);

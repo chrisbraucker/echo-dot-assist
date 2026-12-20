@@ -4,6 +4,7 @@
 void FakeLipcReset(void);
 void FakeLipcSetValue(const char *property, int value);
 void FakeLipcSetOutputDevice(const char *value);
+void FakeLipcHoldOutputDevice(int hold);
 void FakeLipcFailGet(int fail);
 void FakeLipcFailStringGet(int fail);
 void FakeLipcFailSet(int fail);

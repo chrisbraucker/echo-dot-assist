@@ -66,7 +66,7 @@ void      bt_close(void);
 /* Playing to a Bluetooth speaker (btout.c): btout.c serves the A2DP HAL's sockets (audio.a2dp.default.so, AOSP's
  * audio_a2dp_hw) in Fluoride's place; the backend moves what the Echo plays onto that HAL and back.  The Dots: the
  * mixer's LIPC property A2DPSourceConnect; Android: AudioPolicy's connection state of an A2DP device.
- * audio_a2dp_route blocks until the output moved or gave up: 0 done.  audio_a2dp_lost: 1 the route is gone without
+ * audio_a2dp_route blocks until the backend confirms the requested output: 0 confirmed, -1 not confirmed.  audio_a2dp_lost: 1 the route is gone without
  * being asked (audioserver restarted: its policy starts from nothing), 0 it is there, -1 no answer (yet).  audio_a2dp_reset, once at start: a route an earlier
  * hassmic left goes back.  audio_a2dp_aipc: the route asks btmanagerd's AIPC service things (the mixer), which btout.c
  * then answers. */

@@ -8,6 +8,7 @@
 static const char *const names[] = { "MainVolume", "TTSVolume", "Mute" };
 static int values[] = { 20, 19, 0 };
 static char output_device[64] = "SPEAKER##";
+static int hold_output_device;
 static char a2dp_request[32];
 static char eq_json[256] = "{\"bands\":[{\"name\":\"BASS\",\"level\":0},{\"name\":\"MIDRANGE\",\"level\":0},{\"name\":\"TREBLE\",\"level\":0}]}";
 static char arbitration_json[512] = "{\"sequenceID\":0,\"voiceEnergy\":8717,\"ambientEnergy\":62048}";
@@ -40,6 +41,7 @@ void FakeLipcReset(void)
     pthread_mutex_lock(&lock);
     values[0] = 20; values[1] = 19; values[2] = 0;
     strcpy(output_device, "SPEAKER##");
+    hold_output_device = 0;
     a2dp_request[0] = 0;
     snprintf(arbitration_json, sizeof arbitration_json, "%s", "{\"sequenceID\":0,\"voiceEnergy\":8717,\"ambientEnergy\":62048}");
     wakeword_metadata[0] = 0;
@@ -65,6 +67,11 @@ void FakeLipcSetValue(const char *name, int value)
 void FakeLipcSetOutputDevice(const char *value)
 {
     pthread_mutex_lock(&lock); snprintf(output_device, sizeof output_device, "%s", value); pthread_mutex_unlock(&lock);
+}
+
+void FakeLipcHoldOutputDevice(int hold)
+{
+    pthread_mutex_lock(&lock); hold_output_device = hold; pthread_mutex_unlock(&lock);
 }
 
 void FakeLipcFailGet(int fail) { pthread_mutex_lock(&lock); fail_get = fail; pthread_mutex_unlock(&lock); }
@@ -232,7 +239,7 @@ int LipcSetStringProperty(void *client, const char *service, const char *propert
     } else if (!strcmp(service, "com.doppler.audiod") && !strcmp(property, "A2DPSourceConnect") &&
                value && strlen(value) == 14 && value[1] == ':' && (value[0] == '0' || value[0] == '1')) {
         snprintf(a2dp_request, sizeof a2dp_request, "%s", value);
-        snprintf(output_device, sizeof output_device, "%s", value[0] == '1' ? "BT##Test" : "SPEAKER##");
+        if (!hold_output_device) snprintf(output_device, sizeof output_device, "%s", value[0] == '1' ? "BT##Test" : "SPEAKER##");
     } else {
         pthread_mutex_unlock(&lock);
         return -1;

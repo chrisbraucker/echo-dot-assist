@@ -926,12 +926,16 @@ int audio_a2dp_route(int on, uint64_t addr, const char *name)
 #else
     core_run(set, out, sizeof out);
 #endif
-    /* the mixer's playback thread switches a moment later.  Asked once at least (the line below logs its answer), then
-     * until 5 s from the start of the set: a lipc that hangs takes core_run's 20 s each time */
+    /* the mixer's playback thread switches a moment later; poll before reporting success so btout can retry a missed connect */
     for (int i = 0; i < 20 && (i == 0 || mono_us() - t < 5000000); i++) {
         output_device_read(out, sizeof out);
         if (!strncmp(out, on ? "BT##" : "SPEAKER##", on ? 4 : 9)) break;
         usleep(100000);
+    }
+    if (strncmp(out, on ? "BT##" : "SPEAKER##", on ? 4 : 9)) {
+        fprintf(stderr, "btout: mixer output did not reach %s (%s, %lld ms)\n",
+                on ? "the speaker" : "the Echo", out, (mono_us() - t) / 1000);
+        return -1;
     }
     fprintf(stderr, "btout: mixer output %s (%s, %lld ms)\n", on ? "to the speaker" : "to the Echo", out, (mono_us() - t) / 1000);
     return 0;
