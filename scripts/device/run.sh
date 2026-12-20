@@ -11,5 +11,39 @@ mkdir -p /data/misc/avahi/services && $D/hassmic "$@" -S > /data/misc/avahi/serv
 stop avahi-daemon; pkill avahi-daemon; sleep 1; ( avahi-daemon --no-drop-root --no-proc-title > /dev/null 2>&1 & )
 # AIPC refuses uid 0 ("Root user is not allowed to use AIPC"), so run as the stock Alexa client's user.
 # the plugins' launcher in front, as main.sh has it (docs/plugins.md 2.1)
-PLUG=; [ ! -x $D/plugrun ] || PLUG="$D/plugrun -L --"
-exec $PLUG $D/runas -r 3990 -Z u:r:hassmic:s0 $DAEMON_USER $DAEMON_GROUPS $D/hassmic "$@"
+run_hassmic() {
+    if [ -x "$D/plugrun" ]; then
+        "$D/plugrun" -L -- "$D/runas" -r 3990 -Z u:r:hassmic:s0 "$DAEMON_USER" "$DAEMON_GROUPS" "$D/hassmic" "$@"
+    else
+        "$D/runas" -r 3990 -Z u:r:hassmic:s0 "$DAEMON_USER" "$DAEMON_GROUPS" "$D/hassmic" "$@"
+    fi
+}
+stop_hassmic() {
+    ps=$(pidof hassmic)
+    [ -z "$ps" ] || kill -TERM $ps 2>/dev/null
+    i=0
+    while [ $i -lt 30 ] && kill -0 "$child" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+    kill -TERM "$child" 2>/dev/null
+}
+while :; do
+    run_hassmic "$@" & child=$!
+    trap 'stop_hassmic; wait "$child" 2>/dev/null; exit 0' INT TERM HUP
+    restart=
+    while kill -0 "$child" 2>/dev/null; do
+        if [ -f "$D/state/artifacts/request" ]; then
+            if out=$(DAEMON_USER="$DAEMON_USER" READ_AS="$D/runas $DAEMON_USER $DAEMON_GROUPS" sh "$D/artifact-install.sh" "$D/state" "$D" 2>&1); then
+                echo "== artifacts installed, restarting hassmic: $out"
+                restart=1
+            else echo "== artifacts not installed: $out"
+            fi
+        elif [ -f "$D/state/restart" ]; then
+            rm -f "$D/state/restart"
+            echo "== hassmic restart requested"
+            restart=1
+        fi
+        [ -z "$restart" ] || { stop_hassmic; break; }
+        sleep 1
+    done
+    wait "$child"; rc=$?
+    [ -n "$restart" ] || exit "$rc"
+done

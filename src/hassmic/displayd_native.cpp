@@ -185,7 +185,7 @@ extern "C" int displayd_native_render(const char *text, int timeout_ms)
         const unsigned id = token_id.fetch_add(1, std::memory_order_relaxed);
         const std::string token = "hassmic-" + std::to_string(static_cast<unsigned>(getpid())) + "-" + std::to_string(id);
         const std::string value = json_string(text, n);
-        const std::string json = "{\"presentationToken\":\"" + token + "\",\"document\":{\"type\":\"APLT\",\"version\":\"1.0\",\"mainTemplate\":{\"items\":[{\"type\":\"Text\",\"textAlign\":\"center\",\"text\":" + value + "}]},\"settings\":{\"idleTimeout\":" + std::to_string(timeout_ms) + "}},\"datasources\":null}";
+        const std::string json = "{\"presentationToken\":\"" + token + "\",\"document\":{\"type\":\"APLT\",\"version\":\"1.0\",\"mainTemplate\":{\"items\":[{\"type\":\"Text\",\"textAlign\":\"center\",\"overflow\":\"marquee\",\"msPerCharacter\":500,\"text\":" + value + "}]},\"settings\":{\"idleTimeout\":" + std::to_string(timeout_ms) + "}},\"datasources\":null}";
         return event("RenderAPLTDocument", json);
     } catch (...) { return 0; }
 }

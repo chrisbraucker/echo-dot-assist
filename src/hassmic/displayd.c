@@ -29,6 +29,17 @@ int displayd_text_valid(const char *s, size_t *bytes)
     return 1;
 }
 
+static void displayd_text_symbols(char *out, const char *in)
+{
+    while (*in) {
+        /* This font has one glyph per code point; emoji presentation selectors otherwise become tofu boxes. */
+        if ((unsigned char)in[0] == 0xef && (unsigned char)in[1] == 0xb8 &&
+            ((unsigned char)in[2] == 0x8e || (unsigned char)in[2] == 0x8f)) { in += 3; continue; }
+        *out++ = *in++;
+    }
+    *out = 0;
+}
+
 #if !defined(__ANDROID__) || !defined(HASSMIC_DISPLAYD)
 static void fake_call(const char *what, const char *value)
 {
@@ -112,14 +123,15 @@ int displayd_adaptive(int set)
 
 int displayd_render(const char *text, int timeout_seconds)
 {
-    size_t n;
+    char symbols[256]; size_t n;
     if (!displayd_start() || !displayd_text_valid(text, &n) || timeout_seconds < 1 || timeout_seconds > 300) return -1;
+    displayd_text_symbols(symbols, text); n = strlen(symbols);
 #if defined(__ANDROID__) && defined(HASSMIC_DISPLAYD)
-    return displayd_native_render(text, timeout_seconds * 1000) ? 0 : -1;
+    return displayd_native_render(symbols, timeout_seconds * 1000) ? 0 : -1;
 #else
     char *hex = malloc(n * 2 + 1), *p; if (!hex) return -1;
     p = hex;
-    for (size_t i = 0; i < n; i++) { snprintf(p, 3, "%02x", (unsigned char)text[i]); p += 2; }
+    for (size_t i = 0; i < n; i++) { snprintf(p, 3, "%02x", (unsigned char)symbols[i]); p += 2; }
     { char v[520]; snprintf(v, sizeof v, "%d %s", timeout_seconds, hex); fake_call("render", v); }
     free(hex); return 0;
 #endif

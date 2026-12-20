@@ -2266,7 +2266,7 @@ static int json_has_nul(const struct json *j, int token)
     return 0;
 }
 
-/* /api/display/text POST {"text":"…","timeout":seconds?}; signed.  The byte bound matches ESPHome's service arg. */
+/* /api/display/text POST {"text":"…"}; signed.  The configured timeout and byte bound match ESPHome's service. */
 static void display_text_api(int fd, struct req *r)
 {
     char text[MAX_BODY + 1] = "", out[96]; struct json j = {0}; int timeout, token; size_t bytes;

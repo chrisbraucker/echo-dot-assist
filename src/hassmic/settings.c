@@ -954,6 +954,7 @@ static int peek_in(const char *rel, const char *name, const struct setting *s, c
 void settings_load(void)
 {
     static int loaded; char p[300], line[160]; FILE *f; int led_auto = 1, led_level = -1;
+    int saved_display_on = -1, saved_display_adaptive = -1, saved_display_brightness = -1;
     if (loaded) return;
     loaded = 1;
     displayd_start();
@@ -978,14 +979,22 @@ void settings_load(void)
             /* the ring's level only counts with auto off: ledcontroller started its own auto at boot.  The band's
              * height main.c set before the band started (settings_peek: a preset not applied yet included); the
              * config's here would flip it to that and back to the preset's */
-            if (i == LED_AUTO) led_auto = x; else if (i == LED_LEVEL) led_level = x; else if (i != BAND) put(i, x);
+            if (i == LED_AUTO) led_auto = x; else if (i == LED_LEVEL) led_level = x;
+            else if (i == DISPLAY_ON) saved_display_on = x;
+            else if (i == DISPLAY_ADAPTIVE) saved_display_adaptive = x;
+            else if (i == DISPLAY_LEVEL) saved_display_brightness = x;
+            else if (i != BAND) put(i, x);
         }
     }
     fclose(f);
     loading = 0;
     if (!led_auto) { if (led_level >= 0) core_led_brightness(led_level); else core_led_auto(0); }
     core_mic_level(mic_level);
-    if (displayd_present()) displayd_on(settings_get(&table[DISPLAY_ON]));
+    if (displayd_present()) {
+        if (saved_display_brightness >= 1) displayd_brightness(saved_display_brightness);
+        if (saved_display_adaptive >= 0) displayd_adaptive(saved_display_adaptive);
+        displayd_on(saved_display_on >= 0 ? saved_display_on : 1);
+    }
     char own[8];
     if (peek_in("config", table[SOUND_TOUCH].name, NULL, own, sizeof own) && !core_wake_sound(-1)) { wake_sound_was_all(); settings_save(); }
 }

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """DisplayD settings and text routes through the signed web page and ESPHome API."""
-import json, os, tempfile
+import json, os, subprocess, tempfile
 from aioesphomeapi import NumberInfo, SwitchInfo
-from esphome_common import check, home_assistant, run, until
+from esphome_common import ROOT, check, home_assistant, run, until
 from webclient import req
 
 PORT, HTTP_PORT, WEB, HTTPS_PORT, SELF_PORT = 17201, 17202, 17203, 17204, 17205
@@ -35,11 +35,24 @@ async def main(e):
         check(result.get("applied") == 1 and e.conf().get(name) == str(value), f"{name} persisted through the signed page")
         if call: check(call in trace(), f"{name} reached the DisplayD adapter: {trace()}")
 
+    e.proc.terminate()
+    e.proc.wait(timeout=5)
+    open(TRACE, "w").close()
+    e.proc = subprocess.Popen([f"{ROOT}/build/hassmic-host", "-P", "esphome", "-p", str(e.PORT), "-n", "Echo Dot", "-L", "-W", str(e.WEB), "-b", os.path.join(e.state, "keypad")], env=e.env)
+    expected_restore = ("brightness 72", "adaptive 0", "power 0")
+    await until(lambda: all(call in trace() for call in expected_restore))
+    check(all(call in trace() for call in expected_restore),
+          f"saved display brightness, adaptive mode and power are restored after restart: {trace()}")
+    ha = await home_assistant(e)
+    c = ha.cli
+    services = (await c.list_entities_services())[1]
+    svc = next((s for s in services if s.name == "matrix_display_text"), None)
+
     text = "Thanks ☁️"
     st, _, body = b.call("POST", "/api/display/text", json.dumps({"text": text}).encode())
     result = json.loads(body)
-    check(st == 200 and result == {"queued": True, "timeout": 17} and f"render 17 {text.encode().hex()}" in trace(),
-          f"the signed web action sends Unicode text using the configured timeout: {result}, {trace()}")
+    check(st == 200 and result == {"queued": True, "timeout": 17} and "render 17 5468616e6b7320e29881" in trace(),
+          f"the signed web action sends Unicode symbols without emoji presentation selectors: {result}, {trace()}")
     body = json.dumps({"text": "x" * 256}).encode()
     st, _, _ = req(WEB, "POST", "/api/display/text", body, b.headers("POST", "/api/display/text", body))
     check(st == 400, "text over the 255-byte limit is refused")
@@ -49,8 +62,8 @@ async def main(e):
 
     if svc:
         await c.execute_service(svc, {"text": "Café ☁️"})
-        await until(lambda: "render 17 436166c3a920e29881efb88f" in trace())
-        check("render 17 436166c3a920e29881efb88f" in trace(), "ESPHome uses the configured default timeout")
+        await until(lambda: "render 17 436166c3a920e29881" in trace())
+        check("render 17 436166c3a920e29881" in trace(), "ESPHome uses the configured timeout and normalizes emoji presentation selectors")
 
 
 run(main, (PORT, HTTP_PORT, WEB, HTTPS_PORT, SELF_PORT), {"HASSMIC_FAKE_DISPLAYD": "1", "HASSMIC_FAKE_DISPLAYD_LOG": TRACE}, log=True)
