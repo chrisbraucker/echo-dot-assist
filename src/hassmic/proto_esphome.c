@@ -89,6 +89,7 @@
 #include "ring.h"
 #include "ringlive.h"
 #include "screen.h"
+#include "displayd.h"
 #include "board.h"
 #include "core.h"
 #include "esphome_api.h"
@@ -180,7 +181,8 @@ enum { KEY_NOISE = 2, KEY_MIC_LEVEL, KEY_MULT, KEY_MUTE, KEY_WAKE_SOUND, KEY_SEN
        KEY_PHONE_STATE, KEY_PHONE_CALLER, KEY_PHONE_DEVICE, KEY_PHONE_ANSWER, KEY_PHONE_END, KEY_PHONE_HERE, KEY_PHONE_SERVICE,
        KEY_PHONE_WAITING, KEY_PHONE_SWITCH,
        KEY_ULTRASOUND_MOTION, KEY_ULTRASOUND_RANGE, KEY_ULTRASOUND_SENS,
-       KEY_WIFI_SIGNAL, KEY_AMBIENT_TEMP, KEY_AUDIO_JACK };
+       KEY_WIFI_SIGNAL, KEY_AMBIENT_TEMP, KEY_AUDIO_JACK,
+       KEY_DISPLAY_ON, KEY_DISPLAY_ADAPTIVE, KEY_DISPLAY_LEVEL, KEY_DISPLAY_TEXT_TIMEOUT, KEY_DISPLAY_RENDER_TEXT };
 enum { MP_KEY = 1, MP_IDLE = 1, MP_PLAYING = 2, MP_PAUSED = 3, MP_CMD_PLAY = 0, MP_CMD_PAUSE = 1, MP_CMD_STOP = 2, MP_CMD_MUTE = 3, MP_CMD_UNMUTE = 4 };
 /* A music plugin is listed (plugin.h plugin_has_music, docs/plugins.md 4.7): the media player offers pause and play
  * besides, for what the plugin plays; without one the features stay what they were */
@@ -668,6 +670,10 @@ static void send_setting(int key)       /* lock held */
     case KEY_SCR_LEVEL: case KEY_SCR_ADJUST:
         pb_float(&b, 2, settings_get(settings_find(key == KEY_SCR_LEVEL ? "screen_brightness" : "screen_brightness_adjust")));
         send_state(NUMBER_STATE, &b); break;
+    case KEY_DISPLAY_ON: pb_uint(&b, 2, settings_get(settings_find("display_on"))); send_state(SWITCH_STATE, &b); break;
+    case KEY_DISPLAY_ADAPTIVE: pb_uint(&b, 2, settings_get(settings_find("display_adaptive_brightness"))); send_state(SWITCH_STATE, &b); break;
+    case KEY_DISPLAY_LEVEL: pb_float(&b, 2, settings_get(settings_find("display_brightness"))); send_state(NUMBER_STATE, &b); break;
+    case KEY_DISPLAY_TEXT_TIMEOUT: pb_float(&b, 2, settings_get(settings_find("display_text_timeout"))); send_state(NUMBER_STATE, &b); break;
     case KEY_BT_OUT_SEARCH: if (ble_present()) { pb_uint(&b, 2, a2dp_out_searching()); send_state(SWITCH_STATE, &b); } break;
     case KEY_BT_OUT: if (ble_present()) { pb_uint(&b, 2, a2dp_out_enabled()); send_state(SWITCH_STATE, &b); } break;
     case KEY_BT_OUT_DELAY: if (ble_present()) { pb_float(&b, 2, a2dp_out_delay(-1)); send_state(NUMBER_STATE, &b); } break;
@@ -767,6 +773,7 @@ static void send_light_states(void)     /* lock held */
     for (int i = 0; i < RING_LEDS_MAX; i++) send_setting(KEY_LIVE_LED + i);
     send_setting(KEY_LIVE_DESIGN);
     send_setting(KEY_SCR_AUTO); send_setting(KEY_SCR_LEVEL); send_setting(KEY_SCR_ADJUST);
+    send_setting(KEY_DISPLAY_ON); send_setting(KEY_DISPLAY_ADAPTIVE); send_setting(KEY_DISPLAY_LEVEL); send_setting(KEY_DISPLAY_TEXT_TIMEOUT);
 }
 
 static void send_light_entities(void)
@@ -845,6 +852,22 @@ static void send_light_entities(void)
           pb_str(&b, 3, "Adaptive brightness adjustment"); pb_str(&b, 5, "mdi:brightness-percent"); pb_float(&b, 6, -100);
           pb_float(&b, 7, 100); pb_float(&b, 8, 1); pb_uint(&b, 10, 1); pb_uint(&b, 12, 2); send_msg(LIST_NUMBER, &b); }
     }
+    if (listed(KEY_DISPLAY_ON)) {
+        { PB(b, 160); pb_str(&b, 1, "matrix_display"); pb_fixed32(&b, 2, KEY_DISPLAY_ON); pb_str(&b, 3, "Matrix display");
+          pb_str(&b, 5, "mdi:monitor-shimmer"); pb_uint(&b, 8, 1); send_msg(LIST_SWITCH, &b); }
+        { PB(b, 160); pb_str(&b, 1, "matrix_display_adaptive_brightness"); pb_fixed32(&b, 2, KEY_DISPLAY_ADAPTIVE); pb_str(&b, 3, "Adaptive display brightness");
+          pb_str(&b, 5, "mdi:brightness-auto"); pb_uint(&b, 8, 1); send_msg(LIST_SWITCH, &b); }
+        { PB(b, 160); pb_str(&b, 1, "matrix_display_brightness"); pb_fixed32(&b, 2, KEY_DISPLAY_LEVEL); pb_str(&b, 3, "Display brightness");
+          pb_str(&b, 5, "mdi:brightness-6"); pb_float(&b, 6, 1); pb_float(&b, 7, 100); pb_float(&b, 8, 1); pb_uint(&b, 10, 1);
+          pb_str(&b, 11, "%"); pb_uint(&b, 12, 2); send_msg(LIST_NUMBER, &b); }
+        { PB(b, 160); pb_str(&b, 1, "display_text_timeout"); pb_fixed32(&b, 2, KEY_DISPLAY_TEXT_TIMEOUT); pb_str(&b, 3, "Display text timeout");
+          pb_str(&b, 5, "mdi:timer-outline"); pb_float(&b, 6, 1); pb_float(&b, 7, 300); pb_float(&b, 8, 1); pb_uint(&b, 10, 1);
+          pb_str(&b, 11, "s"); pb_uint(&b, 12, 1); send_msg(LIST_NUMBER, &b); }
+        { PB(b, 192);
+          { PB(arg, 64); pb_str(&arg, 1, "text"); pb_uint(&arg, 2, SVC_STRING); pb_msg(&b, 3, &arg); }
+          pb_str(&b, 1, "matrix_display_text"); pb_fixed32(&b, 2, KEY_DISPLAY_RENDER_TEXT);
+          pb_str(&b, 5, "Render UTF-8 text on the matrix display for the configured timeout"); send_msg(LIST_SERVICE, &b); }
+    }
     /* separate volumes (main.c): the three beside the media player's, which is the music's; no entity category, controls
      * like the media player's volume */
     static const char *const vol_ids[VOL_KINDS] = { "assistant_volume", "sounds_volume", "timer_volume", "call_volume" };
@@ -885,6 +908,8 @@ static int listed(int key)
     case KEY_AUDIO_JACK: return jack_present() && settings_on("audio_jack");
     case KEY_LED_AUTO: return have_auto;
     case KEY_SCR_AUTO: case KEY_SCR_LEVEL: case KEY_SCR_ADJUST: return settings_find("screen_brightness_auto") != NULL;
+    case KEY_DISPLAY_ON: case KEY_DISPLAY_ADAPTIVE: case KEY_DISPLAY_LEVEL: case KEY_DISPLAY_TEXT_TIMEOUT: case KEY_DISPLAY_RENDER_TEXT:
+        return settings_find("display_on") != NULL;
     case KEY_LUX: return have_light && settings_on("light_sensor");
     case KEY_LIGHT: return ring_custom() || ringlive_enabled();             /* the palette's, or drawn live */
     case KEY_RING_FILL: case KEY_RING_ROTATION: case KEY_RING_LEDS: return ring_per_led() || ringlive_enabled();
@@ -1279,6 +1304,14 @@ static void on_setting(unsigned type, const unsigned char *p, const unsigned cha
         int lo = key == KEY_SCR_LEVEL ? 1 : -100, n = (int)lroundf(num); char v[8], e[80];
         snprintf(v, sizeof v, "%d", n < lo ? lo : n > 100 ? 100 : n);
         settings_set(key == KEY_SCR_LEVEL ? "screen_brightness" : "screen_brightness_adjust", v, e, sizeof e); return;
+    }
+    else if (type == SWITCH_COMMAND && (key == KEY_DISPLAY_ON || key == KEY_DISPLAY_ADAPTIVE) && listed(key)) {
+        char e[100]; settings_set(key == KEY_DISPLAY_ON ? "display_on" : "display_adaptive_brightness", on ? "on" : "off", e, sizeof e); return;
+    }
+    else if (type == NUMBER_COMMAND && (key == KEY_DISPLAY_LEVEL || key == KEY_DISPLAY_TEXT_TIMEOUT) && listed(key)) {
+        char v[8], e[100]; int lo = 1, hi = key == KEY_DISPLAY_LEVEL ? 100 : 300;
+        int n = (int)lroundf(num); snprintf(v, sizeof v, "%d", n < lo ? lo : n > hi ? hi : n);
+        settings_set(key == KEY_DISPLAY_LEVEL ? "display_brightness" : "display_text_timeout", v, e, sizeof e); return;
     }
     else if (type == NUMBER_COMMAND && key >= KEY_ASSIST_VOLUME && key <= KEY_CALL_VOLUME && listed(key)) {   /* saved, shown: settings.c */
         static const char *const names[] = { "assistant_volume", "sounds_volume", "timer_volume", "call_volume" };
@@ -2301,14 +2334,14 @@ static int handle(unsigned type, const unsigned char *p, size_t len)
         arb_ha_state(ent, st);
     } break;
     case EXECUTE_SERVICE: {
-        unsigned key = 0; int argn = 0, nc = 0, na = 0, ints[4] = { 0, 0, 0, 0 }, isstr[4] = { 0, 0, 0, 0 }; char args[4][256] = { "", "", "", "" }, colors[RING_LEDS_MAX][16];
+        unsigned key = 0; int argn = 0, nc = 0, na = 0, ints[4] = { 0, 0, 0, 0 }, isstr[4] = { 0, 0, 0, 0 }, badarg[4] = { 0, 0, 0, 0 }; char args[4][256] = { "", "", "", "" }, colors[RING_LEDS_MAX][16];
         struct pbf g; char *lines = NULL; size_t nl = 0;        /* a string array whole, one per line (the live ring's frames) */
         while (pb_next(&p, end, &f)) {
             if (f.field == 1) key = (unsigned)f.v;
             else if (f.field == 2 && f.data && argn < 4) {
                 const unsigned char *q = f.data;
                 while (pb_next(&q, f.data + f.len, &g)) {
-                    if (g.field == 4 && g.data) { pbf_str(&g, args[argn], sizeof args[argn]); isstr[argn] = 1; }
+                    if (g.field == 4 && g.data) { pbf_str(&g, args[argn], sizeof args[argn]); isstr[argn] = 1; badarg[argn] |= g.len > sizeof args[argn] - 1 || memchr(g.data, 0, g.len) != NULL; }
                     else if (g.field == 2 && !g.data) ints[argn] = (int)(int32_t)g.v;                     /* legacy int32 */
                     else if (g.field == 5 && !g.data) ints[argn] = (int)((uint32_t)g.v >> 1 ^ -(int32_t)(g.v & 1));   /* sint32 */
                     else if (g.field == 9 && g.data) {                                                   /* string array */
@@ -2334,6 +2367,12 @@ static int handle(unsigned type, const unsigned char *p, size_t len)
             if (rc) { char e2[200]; log_private("light ring live: %-s", log_unnamed(e2, sizeof e2, e, key == KEY_LIVE_DESIGN_SVC ? args[0] : "")); }   /* (a design's name, the owner's: kept out) */
             send_live_states();
             free(lines);
+            break;
+        }
+        if (key == KEY_DISPLAY_RENDER_TEXT && listed(key)) {
+            int timeout = settings_get(settings_find("display_text_timeout"));
+            if (argn != 1 || !isstr[0] || badarg[0] || displayd_render(args[0], timeout))
+                fprintf(stderr, "display: text request refused (UTF-8 text up to 255 bytes; timeout 1..300 seconds)\n");
             break;
         }
         free(lines);

@@ -18,6 +18,7 @@
 #include "ringlive.h"
 #include "ringstop.h"
 #include "screen.h"
+#include "displayd.h"
 #include "sendspin.h"
 #include "sound.h"
 #include "sounds.h"
@@ -112,6 +113,7 @@ static int ring_live;                                   /* off: thirteen more en
  * by root's main.sh backlight from state/config.  Off and 47 % (setting 120 of 255) by default: what every Show ran at
  * since stock's curve held a dim room's backlight at 5/255 (issue #126, PLAN.md) */
 static int backlight_auto, backlight_level = 47, backlight_adjust;
+static int display_text_timeout = 10;
 /* The Echo Show 8 2nd gen's "Adaptive Color" (stock's Display settings, issue #162): the screen's white follows the
  * room's light, yellow at night.  Applied by root's main.sh backlight through the binder service ambientdisplayinfo.
  * Off by default: dashboard colours stay constant.  The requested value is saved separately from root's readback,
@@ -237,7 +239,7 @@ static int colour_actual(void)
 
 /* ---------------------------------------------------------------- the table */
 
-enum id { WAKE_ENGINE, SPEECH_LANG, WAKE_ADAPT, WAKE_CLIPS, MIC_LEVEL, DENOISE, WAKE_SOUND, SOUND_TOUCH, SOUND_MICS_OFF, SOUND_MICS_ON, SOUND_VOLUME, SOUND_BT_ON, SOUND_BT_OFF, WAKE_SOUND_REMOVAL, MUTE, DND, TIMER_RING, TIMER_SOUND, TIMER_STOP_ANY, TIMER_STOP_OTHERS, STOP_ENDS, ANSWER_VOICE, MULTI_PRESS, WAKE_IN_REQ, END_REQ, BT_ANNOUNCE, BT_LANG, LED_AUTO, LED_LEVEL, RING_ROT, BAND, MUSIC_PAGE, SCR_AUTO, SCR_LEVEL, SCR_ADJUST, SCR_COLOUR, SCREEN_TEXT, SCREEN_HOLD, SCREEN_TIMERS, SCR_SLEEP, SCR_CLOCK, SCR_MOTION_KEEP, SCR_MOTION_WAKE, ARB, ARB_RING, ARB_MODE, ARB_AUTO, ARB_WINDOW, ARB_OFFSET, SOUND, WHISPER, WAKE_EVENTS, PLUGINS, COMMUNITY, REQUEST_TEXT, RING_LIVE, WIFI_MOTION,
+enum id { WAKE_ENGINE, SPEECH_LANG, WAKE_ADAPT, WAKE_CLIPS, MIC_LEVEL, DENOISE, WAKE_SOUND, SOUND_TOUCH, SOUND_MICS_OFF, SOUND_MICS_ON, SOUND_VOLUME, SOUND_BT_ON, SOUND_BT_OFF, WAKE_SOUND_REMOVAL, MUTE, DND, TIMER_RING, TIMER_SOUND, TIMER_STOP_ANY, TIMER_STOP_OTHERS, STOP_ENDS, ANSWER_VOICE, MULTI_PRESS, WAKE_IN_REQ, END_REQ, BT_ANNOUNCE, BT_LANG, LED_AUTO, LED_LEVEL, RING_ROT, BAND, MUSIC_PAGE, SCR_AUTO, SCR_LEVEL, SCR_ADJUST, SCR_COLOUR, SCREEN_TEXT, SCREEN_HOLD, SCREEN_TIMERS, SCR_SLEEP, SCR_CLOCK, SCR_MOTION_KEEP, SCR_MOTION_WAKE, DISPLAY_ON, DISPLAY_ADAPTIVE, DISPLAY_LEVEL, DISPLAY_TEXT_TIMEOUT, ARB, ARB_RING, ARB_MODE, ARB_AUTO, ARB_WINDOW, ARB_OFFSET, SOUND, WHISPER, WAKE_EVENTS, PLUGINS, COMMUNITY, REQUEST_TEXT, RING_LIVE, WIFI_MOTION,
           WIFI_SENS, ULTRASOUND_MOTION, ULTRASOUND_RANGE, ULTRASOUND_SENS, WIFI_SIGNAL, AMBIENT_TEMP, AUDIO_JACK, LIGHT_SENSOR, BT_PROXY, BT_AUDIO, BT_RECONNECT, BT_SPEAKER, BT_OUT_DELAY, BT_OUT_AWAKE, BT_OUT_STAY, DROPIN, DROPIN_ANSWER, BT_CALLS, UPDATES, HTTPS_VERIFY, NTP_ON, WIFI_ROAM, KIOSK_NET, KIOSK_MIC, KIOSK_CAM, KIOSK_DLNA, RADIO, THREAD_ROLE, ZIGBEE_ROLE, THREAD_NAT64, THREAD_PD, THREAD_CSL, RADIO_PROGRAM, SS_UNPAIRED, EQ_BASS, EQ_MID, EQ_TREBLE, SPK_GAIN, DUCK, DUCK_OTHERS, VOLUME, VOL_SPLIT,
           ASSIST_LINK, ASSIST_LEVEL, ASSIST_OFFSET, SOUNDS_LINK, SOUNDS_LEVEL, SOUNDS_OFFSET, TIMER_LINK, TIMER_LEVEL, TIMER_OFFSET,
           CALL_LINK, CALL_LEVEL, CALL_OFFSET,
@@ -326,6 +328,10 @@ static const struct setting table[NSET] = {
      * screen woken by motion; listed where the Echo has both, the page shows them while Wi-Fi motion is on */
     [SCR_MOTION_KEEP] = { "screen_motion_keep", "Motion keeps the screen on", "Lights", NULL, S_BOOL, 0, 1, 1, 0 },
     [SCR_MOTION_WAKE] = { "screen_motion_wake", "Motion wakes the screen", "Lights", NULL, S_BOOL, 0, 1, 1, 0 },
+    [DISPLAY_ON] = { "display_on", "Matrix display", "Lights", NULL, S_BOOL, 0, 1, 1, 0 },
+    [DISPLAY_ADAPTIVE] = { "display_adaptive_brightness", "Adaptive display brightness", "Lights", NULL, S_BOOL, 0, 1, 1, 0 },
+    [DISPLAY_LEVEL] = { "display_brightness", "Display brightness", "Lights", "%", S_INT, 1, 100, 1, 0 },
+    [DISPLAY_TEXT_TIMEOUT] = { "display_text_timeout", "Display text stays for", "Lights", "s", S_INT, 1, 300, 1, 0 },
     [ARB]         = { "arbitration", "Wake word arbitration with other Echos", "Features", NULL, S_BOOL, 0, 1, 1, 1 },
     [ARB_RING]    = { "arbitration_ring", "Show the ring while choosing an Echo", "Features", NULL, S_BOOL, 0, 1, 1, 0 },
     /* arb.c keeps them in memory, state/config on disk: lockdown.sh admits Kiosk Satellite's port by it */
@@ -497,6 +503,7 @@ static int present(enum id i)
     case RADIO: case THREAD_ROLE: case ZIGBEE_ROLE: case THREAD_NAT64: case THREAD_PD: case THREAD_CSL: case RADIO_PROGRAM: return radio_present();
     case WIFI_ROAM: { const char *e = getenv("HASSMIC_WIFI_ROAMING"); return e ? *e == '1' : WIFI_ROAMING; }     /* tests */
     case SCR_AUTO: case SCR_LEVEL: case SCR_ADJUST: return board.backlight || getenv("HASSMIC_FAKE_BACKLIGHT");   /* tests */
+    case DISPLAY_ON: case DISPLAY_ADAPTIVE: case DISPLAY_LEVEL: case DISPLAY_TEXT_TIMEOUT: return displayd_present();
     case SCR_COLOUR: return colour_actual() >= 0;
     case SCREEN_TEXT: return screen_words_on(-1) >= 0;
     case SCREEN_HOLD: return screen_words_hold(-1) >= 0;
@@ -671,6 +678,10 @@ int settings_get(const struct setting *s)
     case SCR_AUTO: return backlight_auto;
     case SCR_LEVEL: return backlight_level;
     case SCR_ADJUST: return backlight_adjust;
+    case DISPLAY_ON: return displayd_on(-1) > 0;
+    case DISPLAY_ADAPTIVE: return displayd_adaptive(-1);
+    case DISPLAY_LEVEL: return displayd_brightness(-1);
+    case DISPLAY_TEXT_TIMEOUT: return display_text_timeout;
     case SCR_COLOUR: { int v = colour_actual(); return v >= 0 ? v : adaptive_colour; }
     case SCREEN_TEXT: return screen_words_on(-1);
     case SCREEN_HOLD: return screen_words_hold(-1);
@@ -784,6 +795,7 @@ static void put(enum id i, int v)
     case SCR_AUTO: backlight_auto = v; break;                   /* root's main.sh sees state/config change */
     case SCR_LEVEL: backlight_level = v; break;
     case SCR_ADJUST: backlight_adjust = v; break;
+    case DISPLAY_TEXT_TIMEOUT: display_text_timeout = v; break;
     case SCR_COLOUR: adaptive_colour = v; break;                /* main.sh as well */
     case SCREEN_TEXT: screen_words_on(v); break;
     case SCREEN_HOLD: screen_words_hold(v); break;
@@ -944,6 +956,7 @@ void settings_load(void)
     static int loaded; char p[300], line[160]; FILE *f; int led_auto = 1, led_level = -1;
     if (loaded) return;
     loaded = 1;
+    displayd_start();
     path(p, sizeof p, "config");
     if (!(f = fopen(p, "r"))) {
         /* an Echo from before features: what it showed in Home Assistant stays (the speaker if one played) */
@@ -952,6 +965,7 @@ void settings_load(void)
         if (load_old()) { wake_sound_was_all(); settings_save(); fprintf(stderr, "settings: moved to %s\n", p); }
         loading = 0;
         core_mic_level(mic_level);
+        if (displayd_present()) displayd_on(1);
         return;
     }
     loading = 1;
@@ -971,6 +985,7 @@ void settings_load(void)
     loading = 0;
     if (!led_auto) { if (led_level >= 0) core_led_brightness(led_level); else core_led_auto(0); }
     core_mic_level(mic_level);
+    if (displayd_present()) displayd_on(settings_get(&table[DISPLAY_ON]));
     char own[8];
     if (peek_in("config", table[SOUND_TOUCH].name, NULL, own, sizeof own) && !core_wake_sound(-1)) { wake_sound_was_all(); settings_save(); }
 }
@@ -1066,6 +1081,11 @@ int settings_set(const char *name, const char *value, char *err, size_t errsz)
      * folder first, before it is refused; P4 of a review of 7be9343) */
     if (parse(s, value, &v) && (s - table != WAKE_ENGINE || (core_wake_engines_fresh(), parse(s, value, &v)))) { snprintf(err, errsz, "%s: \"%s\" is not a value it takes", name, value); return -1; }
     int was = settings_get(s);
+    if ((s - table == DISPLAY_ON && displayd_on(v) < 0) ||
+        (s - table == DISPLAY_ADAPTIVE && displayd_adaptive(v) < 0) ||
+        (s - table == DISPLAY_LEVEL && displayd_brightness(v) < 0)) {
+        snprintf(err, errsz, "%s: DisplayD did not accept the request", name); return -1;
+    }
     put((enum id)(s - table), v);
     if (s - table == WAKE_ENGINE && settings_get(s) != v) { snprintf(err, errsz, "%s: %s", name, core_wake_refused()); return -1; }
     if (s - table == TIMER_SOUND && settings_get(s) != v) {

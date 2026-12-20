@@ -204,7 +204,7 @@ const PAGES = [
   { id: 'voice', title: 'Voice', icon: 'mic', nav: 'This Echo', groups: ['Voice'], intro: 'How the Echo hears you, and how it sounds when it does.' },
   { id: 'wake', title: 'Wake word', icon: 'ear', nav: 'This Echo', groups: ['Wake word'], intro: 'Which engine listens for the wake word. Home Assistant picks the wake word itself, from the engine\'s list (the satellite\'s "Wake word" select), and a second one in "Wake word 2" if you like: each starts its own assistant ("Assistant", "Assistant 2").' },
   { id: 'sound', title: 'Sound', icon: 'speaker', nav: 'This Echo', groups: ['Sound'], intro: 'How the Echo\'s speaker sounds. The equalizer is Amazon\'s own, applied to everything the Echo plays: replies, timers, music, Bluetooth.' },
-  { id: 'lights', title: 'Lights', icon: 'sun', nav: 'This Echo', groups: ['Lights'], intro: 'The light ring. It shows listening, thinking, speaking, errors and mute whatever you set here.' },
+  { id: 'lights', title: 'Lights', icon: 'sun', nav: 'This Echo', groups: ['Lights'], intro: 'The light ring, and on Cheesecake the matrix display. The ring shows listening, thinking, speaking, errors and mute whatever you set here.' },
   { id: 'screen', title: 'Screen', icon: 'screen', nav: 'This Echo', when: () => !!state.screen, intro: 'The Echo Show\'s screen: what it shows when nothing else does, and the band of light along its bottom. Pull down from the top edge of the screen for the drawer: home, the face, music, Do not disturb, screen off and the volume.' },
   { id: 'media', title: 'Music & Bluetooth', icon: 'music', nav: 'This Echo', groups: ['Music', 'Bluetooth'], intro: 'Music Assistant plays on the Echo as a Sendspin player, phones play on it over Bluetooth, and it can play on a Bluetooth speaker itself.' },
   { id: 'features', title: 'Features', icon: 'sparkle', nav: 'This Echo', groups: ['Features'], intro: 'Optional extras. While a feature is on, its entities are in Home Assistant; switched off, they are removed there. Home Assistant reconnects for a moment when you switch one.' },
@@ -229,12 +229,17 @@ const LAYOUT = {
   voice: [['Microphone', 'mic_level', 'noise_reduction'], ['Mute', 'mute', 'do_not_disturb'], ['Wake sound', 'wake_sound', 'wake_sound_removal'],
           ['Requests', 'wake_word_in_request', 'end_of_request', 'stop_ends_listening'], ['Calls', 'answer_by_voice'], ['Action button', 'multi_press'], ['Timers', 'timer_ring', 'timer_sound', 'timer_stop_any', 'timer_stop_from_others']],
   wake: [['Engine', 'wake_engine'], ['How it hears you', 'speech_language', 'wake_word_adaptation']],
-  lights: [['Brightness', 'led_auto_brightness', 'led_brightness'], ['Position', 'ring_rotation', 'light_band'], ['Live from Home Assistant', 'ring_live'], ['Screen', ...BRIGHTNESS]],
+  lights: [['Brightness', 'led_auto_brightness', 'led_brightness'], ['Position', 'ring_rotation', 'light_band'], ['Live from Home Assistant', 'ring_live'], ['Screen', ...BRIGHTNESS],
+    ['Matrix display', 'display_on', 'display_adaptive_brightness', 'display_brightness', 'display_text_timeout']],
 };
 
 // help: what it does, in the user's terms.  ha: also in Home Assistant (true), or for features the entities it adds.
 // icon: features.  parent: shown inside that feature's card while it is on.  tag: an extra badge.
 const HELP = {
+  display_on: { help: 'Turns Cheesecake’s matrix display on or off through DisplayD. This is separate from the clock and text content: when off, DisplayD may keep a rendered item until the display is enabled again.' },
+  display_adaptive_brightness: { help: 'Follows the room light using DisplayD’s stock adaptive brightness. Turn it off to use the manual display brightness slider.' },
+  display_brightness: { help: 'The manual display brightness level, from 1 to 100. It is used when adaptive brightness is off.' },
+  display_text_timeout: { help: 'How long a text sent from this page or Home Assistant stays on the matrix, from 1 to 300 seconds. DisplayD returns to its normal content after the timeout.' },
   mic_level: { help: 'How loud your voice reaches speech-to-text. The Echo adjusts its gain to hold speech at this level. Raise it if quiet commands get misheard or cut off; lower it if loud speech comes out distorted. Default −26 dBFS.' },
   noise_reduction: { help: 'Takes steady background noise (fans, traffic, the dishwasher) out of what speech-to-text hears, by up to 6, 9 or 12 dB. The wake word always gets the untouched sound. Try it if commands fail in a noisy room.' },
   wake_sound: { ha: true, help: 'A tone when the Echo starts listening. Automatic plays it only when you pause after the wake word: go straight on and there is no tone, so none of its echo reaches speech-to-text; wait, and it comes about a second after the word while the Echo listens on. Speak very quietly and it may play over you, but nothing is cut off. The action button and follow-up questions keep their tone. Off keeps the sound you chose: on again, yours or Alexa\'s plays as before.' },
@@ -1397,6 +1402,20 @@ function settingCards(list, id) {
   return cards;
 }
 
+function displayTextCard() {
+  const text = h('textarea', { id: 'matrix-display-text', class: 'display-text-input', rows: 2, maxlength: 255, spellcheck: false,
+    'aria-label': 'Text to render on the matrix display', placeholder: 'Type text to show on the matrix display' });
+  const show = h('button', { type: 'button', class: 'small', onclick: async () => {
+    if (new TextEncoder().encode(text.value).length > 255) { toast('Text must fit within 255 UTF-8 bytes'); return; }
+    try { await echo.call('POST', '/api/display/text', JSON.stringify({ text: text.value })); toast('Text queued for the matrix display'); }
+    catch (e) { toast(errText(e)); }
+  } }, 'Show text');
+  return h('div', { class: 'card' }, h('div', { class: 'sub-head' }, 'Matrix text'),
+    h('div', { class: 'card-body' }, h('label', { for: 'matrix-display-text' }, 'Text'), text,
+      h('p', { class: 'help' }, 'UTF-8 text, up to 255 bytes. The display must be on; its available glyphs depend on the stock font.')),
+    h('div', { class: 'card-foot' }, h('span', { class: 'grow' }), show));
+}
+
 // What only some pages have, beside their settings cards
 const PAGE_BUILD = {
   overview: (el) => buildOverview(el),
@@ -1416,7 +1435,11 @@ const PAGE_BUILD = {
     if (rest.length) cards.push(titled('Speaker', rest.map(settingRow)));
     el.append(flow(cards));
   },
-  lights: (el, list) => { el.append(flow(settingCards(list, 'lights'))); buildRing(el); },
+  lights: (el, list) => {
+    const cards = settingCards(list, 'lights');
+    if (list.some((s) => s.name === 'display_on')) cards.push(displayTextCard());
+    el.append(flow(cards)); buildRing(el);
+  },
   screen: (el, list) => {      // ring.js: the designs and where they show
     const bright = list.filter((s) => BRIGHTNESS.includes(s.name)), words = list.filter((s) => WORDS.includes(s.name)), idle = list.filter((s) => IDLE.includes(s.name));
     el.append(flow([titled(null, h('div', { id: 'home-app' }, homeRow()), list.filter((s) => !bright.includes(s) && !words.includes(s) && !idle.includes(s)).map(settingRow)),

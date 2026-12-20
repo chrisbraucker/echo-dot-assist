@@ -2,6 +2,7 @@
 #include "board.h"
 
 const struct board board = {
+    .displayd = 1,
     .model = "Amazon Echo (AEOCZ, cheesecake)",
     .project = "hassmic.amazon-echo-cheesecake",
     .product = "Amazon Echo AEOCZ (hassmic)",

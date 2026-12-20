@@ -2,7 +2,7 @@
 
 This report combines static analysis of the pinned Fire OS 6.5.7.5 (`NS6575/8349`) rootfs with runtime observations from the rooted v10 device on 2026-11-29 and 2026-11-30.
 `displayd` owns the white dot-matrix display, including its native clock and volume overlay; the RGB ring belongs to the separate `ledcontroller` process.
-The native clock, screen on/off gate, and volume overlay have been exercised successfully, but Hassmic still uses `screen_none.c` and has no persistent DisplayD integration.
+The Cheesecake profile now has a separate DisplayD backend while retaining `screen_none.c` for the Echo Show interface, which is not the matrix display.
 
 ## Evidence and provenance
 
@@ -734,12 +734,37 @@ See [platform interfaces](re-platform.md) for the older devices' LED APIs, while
 
 ## Hassmic integration path
 
-The current Cheesecake build profile does not configure a ring or matrix backend, and this investigation changes no runtime code.
-The first display integration should preserve stock `displayd` and activate its native time service from Hassmic's authenticated time/time-zone path.
-Do not replace the native clock with a Hassmic-rendered, once-per-second matrix UI; DisplayD already owns the AW21036 calibration, brightness, glyph layout, focus arbitration, and refresh timing.
-Treat the matrix and RGB ring as separate device features and separate ownership decisions.
-For text or timer content, finish tracing independent publisher registration, token invalidation, visible output when no successor session exists, and behavior with Puffin absent before exercising the recovered APL-T/AIPC event path.
-For the ring, use its own backend after validating Cheesecake's LedController ABI and calibration; displayd is not the ring renderer.
+The Cheesecake build profile configures the native DisplayD backend independently of the RGB ring.
+The integration preserves stock `displayd` and its native clock, brightness, volume overlay, glyph rendering, focus arbitration, and refresh timing.
+It does not replace the Show UI backend in `screen_none.c` or write AW21036 frame sysfs nodes.
+The matrix and RGB ring remain separate device features and ownership paths.
+The display control implementation and its current validation limits are recorded below.
+For the ring, use its own backend after validating Cheesecake's LedController ABI and calibration; DisplayD is not the ring renderer.
+
+## Hassmic DisplayD control port
+
+The native adapter is `src/hassmic/displayd_native.cpp`, with the C-facing state/settings layer in `src/hassmic/displayd.c`.
+Cheesecake enables it through `DISPLAYD := 1` and `.displayd = 1`; other board profiles do not expose these controls.
+The adapter publishes `displayStateChanged` and `RenderAPLTDocument` through an `AipcWrapper` constructed with numeric identity 128 and EventMgr module `0x401`.
+Brightness uses the recovered `FOSBrightnessManager` factory and methods from `libBrightnessControllerInterface.so`, whose factory connects to DisplayD service UUID 149.
+Adaptive state changes use the observed cause value 1, and manual brightness changes use cause value 2.
+The adapter calls `AipcWrapper::initServer(0)`, matching DisplayD's documented publisher-only AIPC setup.
+The workspace probe at [brightness-api-probe.sh](../../../research/cheesecake-tools/display/brightness-api-probe.sh) read brightness 50/adaptive on, applied those same values through the native setters, and confirmed readback.
+On the diagnostic image, removing its `permissive hassmic` exception alone denied search/read on `/dev/aipc` (`aipcd_tmpfs`).
+The probe then passed with global SELinux Enforcing after temporarily applying `allow hassmic * * *`, which is already part of `scripts/system/sepolicy-hassmic.rules` for the installed Hassmic domain.
+No additional DisplayD-specific policy rule was needed for these calls, and the original diagnostic policy was restored after the probe.
+The persistent daemon still needs acceptance through its own web and ESPHome controls.
+Event return success means local AIPC queue acceptance, not independent confirmation that DisplayD received or rendered the request.
+
+Hassmic settings expose `display_on`, `display_adaptive_brightness`, `display_brightness`, and `display_text_timeout` on the Lights page.
+ESPHome lists the two switches and both number controls, plus a `matrix_display_text` service taking `text`.
+The signed web endpoint is `POST /api/display/text` with JSON `{"text":"…"}`; both paths use the configurable `display_text_timeout` setting.
+Text is UTF-8 validated and limited to 255 bytes, and timeouts are limited to 1–300 seconds.
+The submitted APLT document uses DisplayD's `idleTimeout` in milliseconds and leaves the existing native content arbitration in place.
+Unicode code points are accepted as input, but the stock matrix font has a finite glyph set, so unsupported characters may not render as supplied.
+The display power control is a cached desired state because the adapter does not yet subscribe to an authoritative current-state property.
+The registered `displayd` host test covers settings, signed web requests, UTF-8 validation, and ESPHome entities/service framing with a fake native adapter.
+No device-side acceptance of the persistent adapter, its brightness requests, web controls, or ESPHome entities has been recorded yet.
 
 Before implementing the native clock bridge, resolve these gates:
 

@@ -1,0 +1,19 @@
+#ifndef DISPLAYD_NATIVE_H
+#define DISPLAYD_NATIVE_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int displayd_native_start(void);
+int displayd_native_power(int on);
+int displayd_native_brightness(int value, int cause);
+int displayd_native_adaptive(int on, int cause);
+int displayd_native_get_brightness(int *value);
+int displayd_native_get_adaptive(int *on);
+int displayd_native_render(const char *text, int timeout_ms);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
