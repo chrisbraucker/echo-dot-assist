@@ -163,8 +163,8 @@ static void test_arbitration(const char *json)
         entered = wait_debug_state(client, get_string, free_string, 1);
         debug_state(client, get_string, free_string, &after);
         stop_status = set_int(client, "com.doppler.lasp", "LASP_CMD_NOTIFY_ASR_STREAM_STOPPED", 1);
-        stop_cleared = !stop_status && wait_debug_state(client, get_string, free_string, baseline);
-        restored = stop_cleared;
+        restored = wait_debug_state(client, get_string, free_string, baseline);
+        stop_cleared = entered && !stop_status && restored;
     }
     if (getter_called && !restored && debug_state(client, get_string, free_string, &after) == 0 && after) {
         forced_cleanup_attempted = 1;
@@ -225,10 +225,10 @@ static void on_result(const char *decoderId, PryonEnumeratedResult *r)
 int main(int argc, char **argv)
 {
     const char *manifest = DEFAULT_MANIFEST; unsigned chunk = 800; double speed = 1; int o, rc;
-    int manifest_overridden = 0, chunk_overridden = 0;
+    int chunk_overridden = 0;
     PryonClientProperty props[8]; PryonClientEvent events[8]; unsigned nprops = 0;
     while ((o = getopt(argc, argv, "m:c:x:p:A")) != -1) switch (o) {
-        case 'm': manifest = optarg; manifest_overridden = 1; break;
+        case 'm': manifest = optarg; break;
         case 'c': chunk = atoi(optarg); chunk_overridden = 1; break;
         case 'x': speed = atof(optarg); break;
         case 'p': {
@@ -241,8 +241,8 @@ int main(int argc, char **argv)
         case 'A': test_lasp_arbitration = 1; break;
         default: fprintf(stderr, "usage: pryon_test [-m manifest] [-c chunk_samples] [-x speed] [-p name=value] [-A] [file]\n"); return 2;
     }
-    if (test_lasp_arbitration && (optind < argc || speed != 1 || nprops || manifest_overridden || chunk_overridden)) {
-        fprintf(stderr, "pryon_test -A requires live PCM on stdin at 1x with the default model and chunk size\n");
+    if (test_lasp_arbitration && (optind < argc || speed != 1 || nprops || chunk_overridden)) {
+        fprintf(stderr, "pryon_test -A requires live PCM on stdin at 1x with the default chunk size\n");
         return 2;
     }
     FILE *in = optind < argc ? fopen(argv[optind], "rb") : stdin;
