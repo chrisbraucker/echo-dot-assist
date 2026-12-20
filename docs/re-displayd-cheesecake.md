@@ -749,10 +749,13 @@ The adapter publishes `displayStateChanged` and `RenderAPLTDocument` through an 
 Brightness uses the recovered `FOSBrightnessManager` factory and methods from `libBrightnessControllerInterface.so`, whose factory connects to DisplayD service UUID 149.
 Adaptive state changes use the observed cause value 1, and manual brightness changes use cause value 2.
 The adapter calls `AipcWrapper::initServer(0)`, matching DisplayD's documented publisher-only AIPC setup.
-The workspace probe at [brightness-api-probe.sh](../../../research/cheesecake-tools/display/brightness-api-probe.sh) read brightness 50/adaptive on, applied those same values through the native setters, and confirmed readback.
+The workspace probes [brightness-api-probe.sh](../../../research/cheesecake-tools/display/brightness-api-probe.sh) and [native-display-smoke.sh](../../../research/cheesecake-tools/display/native-display-smoke.sh) read brightness 50/adaptive on, applied those same values through the native setters, and confirmed readback.
 On the diagnostic image, removing its `permissive hassmic` exception alone denied search/read on `/dev/aipc` (`aipcd_tmpfs`).
 The probe then passed with global SELinux Enforcing after temporarily applying `allow hassmic * * *`, which is already part of `scripts/system/sepolicy-hassmic.rules` for the installed Hassmic domain.
 No additional DisplayD-specific policy rule was needed for these calls, and the original diagnostic policy was restored after the probe.
+The 2026-12-20 smoke helper also rejected malformed UTF-8, queued `Cheesecake 18 °C — naïve ☀️` with a 3000 ms timeout, and observed DisplayD complete the APLT session before restoring its clock session.
+An `enforce hassmic` candidate without the broad allow rule failed during AIPC initialization at `/dev/aipc/6/ss` and EventMgr publish-handle setup.
+The [capture note](../../../research/capability-evaluations/display-native-smoke-20261220/capture.md) records the passing candidate, failed candidate, and limits of the visual check.
 The persistent daemon still needs acceptance through its own web and ESPHome controls.
 Event return success means local AIPC queue acceptance, not independent confirmation that DisplayD received or rendered the request.
 
@@ -764,7 +767,7 @@ The submitted APLT document uses DisplayD's `idleTimeout` in milliseconds and le
 Unicode code points are accepted as input, but the stock matrix font has a finite glyph set, so unsupported characters may not render as supplied.
 The display power control is a cached desired state because the adapter does not yet subscribe to an authoritative current-state property.
 The registered `displayd` host test covers settings, signed web requests, UTF-8 validation, and ESPHome entities/service framing with a fake native adapter.
-No device-side acceptance of the persistent adapter, its brightness requests, web controls, or ESPHome entities has been recorded yet.
+The standalone on-device helper now validates the production adapter's native AIPC initialization, brightness getters/setters, UTF-8 rejection, and APLT queue path, but it does not exercise the persistent daemon, web requests, or ESPHome entities.
 
 Before implementing the native clock bridge, resolve these gates:
 
