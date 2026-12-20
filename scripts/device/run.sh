@@ -7,7 +7,8 @@ mkdir -p $D/state && chown $DAEMON_USER $D/state    # settings changed from Home
 [ -n "$UX_SERVICE" ] && stop $UX_SERVICE
 mkdir -p /data/misc/avahi/services && $D/hassmic "$@" -S > /data/misc/avahi/services/hassmic.service
 # init's avahi may not read that directory (SELinux); run our own from this shell's permissive domain
-stop avahi-daemon; pkill avahi-daemon; sleep 1; avahi-daemon --no-drop-root --no-proc-title > /dev/null 2>&1 &
+# The DHA helper uses plain wait(), so keep Avahi out of Hassmic's child table.
+stop avahi-daemon; pkill avahi-daemon; sleep 1; ( avahi-daemon --no-drop-root --no-proc-title > /dev/null 2>&1 & )
 # AIPC refuses uid 0 ("Root user is not allowed to use AIPC"), so run as the stock Alexa client's user.
 # the plugins' launcher in front, as main.sh has it (docs/plugins.md 2.1)
 PLUG=; [ ! -x $D/plugrun ] || PLUG="$D/plugrun -L --"

@@ -124,6 +124,10 @@ within 1 dB of micRaw over 4 s).
 - Amazon's attestation module (`lib/hw/amzn_dha.<soc>.so`) runs `/system/bin/idme` and waits for it with a plain
   `wait()`; in a process that ignores SIGCHLD that blocks until every child has exited (POSIX), so a long-lived child
   of hassmic hung it (`clock.c` double-forks its log reader).
+- On Cheesecake, `scripts/device/run.sh` used to leave its manually started `avahi-daemon` as a child when it exec'd Hassmic.
+  The attestation `wait()` then also waited on Avahi and delayed the ESPHome listener.
+  The launcher now starts Avahi in a short-lived subshell so it is reparented before Hassmic starts.
+  The system `main.sh` path already starts Avahi outside the Hassmic process.
 
 ## Running bionic binaries on the PC
 
