@@ -513,6 +513,12 @@ feature request; questions go to Discussions, security problems to a private rep
 hassmic version, model, how many Echos, protocol and Home Assistant's version; the code of conduct is
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Pull requests get `.github/pull_request_template.md`.
 
+Only the forms: an issue opened by the API or `gh issue create` skips them (`blank_issues_enabled: false` only hides
+the blank issue in the web's chooser), so triage closes one whose body answers none of `FORM_KEYS` (one required field
+of each form; `make unit-triage` holds them to the forms; answered: the first line under the heading is not `_No response_`,
+which is how a form writes a field left empty) as not planned, with a link to the forms. Exempt: the maintainers' own issues, and those opened by someone
+other than their author (made from a discussion) or transferred from another repository (`changes.old_issue`).
+
 Labels (the table in `.github/triage.py`, created or updated by `GH_TOKEN=$(gh auth token) python3 .github/triage.py
 labels`): a type (`bug`, `enhancement`, `install`, `model support`, `question`), areas (`area: …`), models
 (`model: <codename>`), and whose turn it is, kept by `.github/workflows/triage.yml`:
