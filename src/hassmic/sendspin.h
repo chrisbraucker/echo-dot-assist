@@ -18,6 +18,7 @@ int  sendspin_unpaired(int set);                        /* unpaired servers may 
 int  sendspin_source(int set);                          /* Bluetooth audio to a connected Sendspin server: -1 asks, 0/1 sets */
 int  sendspin_linked(void);                             /* a server holds the player now */
 int  sendspin_source_ready(void);                       /* paired spec 1.0 server activated source@v1 */
+int  sendspin_source_requested(void);                   /* Music Assistant asked to consume the Bluetooth source */
 void sendspin_source_signal(int present);               /* Bluetooth input became present/absent */
 void sendspin_source_pcm(const int16_t *pcm, unsigned frames, unsigned channels, unsigned rate);
 int  sendspin_expected(void);                           /* a server held the player role here: it ought to come back */

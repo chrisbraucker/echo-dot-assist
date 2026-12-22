@@ -672,12 +672,15 @@ static atomic_int gap_max, gaps_long, dry_count;       /* per log interval: long
 static atomic_int yielded;                              /* another source took over and the device cannot be paused */
 static atomic_llong button_paused_at;                   /* the action button paused the device (AVRCP) */
 static atomic_int bt_sendspin_route;
+static atomic_int bt_sendspin_ready;
 static pthread_mutex_t music_claim_lock = PTHREAD_MUTEX_INITIALIZER;
 static int music_claimed;
 
 static void ring_push(const int16_t *pcm, unsigned frames, unsigned ch, unsigned rate)
 {
-    if (atomic_load(&bt_sendspin_route)) { sendspin_source_pcm(pcm, frames, ch, rate); return; }
+    /* Report signal/format while local; sendspin_source_pcm queues audio only after MA asks for it. */
+    if (atomic_load(&bt_sendspin_ready)) sendspin_source_pcm(pcm, frames, ch, rate);
+    if (atomic_load(&bt_sendspin_route)) return;
     pthread_mutex_lock(&r_lock);
     if (rate != r_rate) { r_rate = rate; r_count = 0; }
     for (unsigned i = 0; i < frames; i++) {
@@ -794,17 +797,20 @@ static int music_src = -1;              /* our number in the core's table of mus
 static void music_claim(void)
 {
     pthread_mutex_lock(&music_claim_lock);
-    int route = sendspin_source(-1) && sendspin_source_ready();
+    int ready = sendspin_source(-1) && sendspin_source_ready();
+    atomic_store(&bt_sendspin_ready, ready);
+    /* Keep local playback until Music Assistant sends source/start. */
+    int route = ready && sendspin_source_requested();
     int was = atomic_exchange(&bt_sendspin_route, route), claim = atomic_load(&streaming) && !route;
     if (was != route) {
-        fprintf(stderr, "a2dp: Bluetooth route %s (setting=%d source_ready=%d)\n",
-                route ? "Sendspin" : "local", sendspin_source(-1), sendspin_source_ready());
+        fprintf(stderr, "a2dp: Bluetooth route %s (setting=%d source_ready=%d source_requested=%d)\n",
+                route ? "Sendspin" : "local", sendspin_source(-1), sendspin_source_ready(), sendspin_source_requested());
         pthread_mutex_lock(&r_lock); r_head = r_count = 0; pthread_mutex_unlock(&r_lock);
         if (route) { atomic_store(&analyzer_playing, 0); displayd_audio_analyzer_playing(0); }
     }
     if (music_claimed != claim) { music_claimed = claim; core_music(music_src, claim); }
     pthread_mutex_unlock(&music_claim_lock);
-    sendspin_source_signal(atomic_load(&streaming) && atomic_load(&bt_sendspin_route));
+    sendspin_source_signal(atomic_load(&streaming) && atomic_load(&bt_sendspin_ready));
 }
 
 void a2dp_sendspin_ready_changed(void) { music_claim(); }

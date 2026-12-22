@@ -937,6 +937,7 @@ static void *source_thread(void *arg)
         int rc = action == SRC_START ? source_start(s, rate) : action == SRC_END ? source_end(s) :
                  action == SRC_DATA ? source_audio(s, capture_us, pcm, frames) : 0;
         long long send_ms = (raw_us() - send_started) / 1000;
+        if (action == SRC_END) a2dp_sendspin_ready_changed();
         if (action == SRC_DATA && send_ms > 50)
             fprintf(stderr, "sendspin: source audio send took %lld ms (%zu frames)\n", send_ms, frames);
         if (rc < 0) { s->closing = 1; shutdown(s->ws.fd, SHUT_RDWR); return NULL; }
@@ -946,6 +947,20 @@ static void *source_thread(void *arg)
 }
 
 int sendspin_source_ready(void) { return atomic_load(&source_ready); }
+
+int sendspin_source_requested(void)
+{
+    int requested = 0;
+    pthread_mutex_lock(&adm_lock);
+    struct session *s = admitted;
+    if (s) {
+        pthread_mutex_lock(&s->source_lock);
+        requested = s->source_active && s->source_playback && (s->source_pending || (s->source_open && !s->source_stop));
+        pthread_mutex_unlock(&s->source_lock);
+    }
+    pthread_mutex_unlock(&adm_lock);
+    return requested;
+}
 
 void sendspin_source_signal(int present)
 {
@@ -1509,7 +1524,10 @@ static void on_json(struct session *s, char *j, long long t_recv)
             fprintf(stderr, "sendspin: source role active=%d ready=%d playback=%d paired=%d\n", source_now,
                     source_ready_now, source_playback_now, s->psk_cat == PSK_LONGTERM);
         if (had_player != s->player_active || had_source != source_now) { s->state_sent = 0; s->available_sent = 0; }
-        if (was_source_ready != source_ready_now) { a2dp_sendspin_ready_changed(); core_settings_changed(); }
+        if (was_source_ready != source_ready_now || had_source != source_now || had_source_playback != s->source_playback) {
+            a2dp_sendspin_ready_changed();
+            if (was_source_ready != source_ready_now) core_settings_changed();
+        }
         /* and again after each re-handshake: 1.0 keeps the role through pairing, the new key is what changed */
         if (s->player_active && (!had_player || first)) {
             LOGT(LOG_MUSIC, "sendspin: player role active (%s)\n", s->psk_cat == PSK_LONGTERM ? "paired" : "unpaired");
@@ -1565,12 +1583,14 @@ static void on_json(struct session *s, char *j, long long t_recv)
                 }
                 pthread_cond_signal(&s->source_cond);
                 pthread_mutex_unlock(&s->source_lock);
+                a2dp_sendspin_ready_changed();
             } else if (!strcmp(str, "stop")) {
                 pthread_mutex_lock(&s->source_lock);
                 if (s->source_open || s->source_pending) {
                     s->source_pending = 0; s->source_stop = 1; pthread_cond_signal(&s->source_cond);
                 }
                 pthread_mutex_unlock(&s->source_lock);
+                a2dp_sendspin_ready_changed();
             } else if (!strcmp(str, "set_name") && s->source_active && s->psk_cat == PSK_LONGTERM) {
                 source_name_set(sec);
                 state_changed = 1;
