@@ -1,6 +1,7 @@
 #include "displayd_native.h"
 
 #include <atomic>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <dlfcn.h>
@@ -40,6 +41,11 @@ using namespace amazon::util;
 using factory_fn = std::shared_ptr<void> (*)(const std::shared_ptr<AipcWrapper> &);
 using set_fn = bool (*)(void *, int, int);
 using get_fn = bool (*)(const void *, int *);
+using shmbuf_create_fn = int (*)(const char *, unsigned int, unsigned int);
+using shmbuf_open_fn = void *(*)(const char *, int);
+using shmbuf_write_fn = int (*)(void *, const void *, int);
+using shmbuf_size_fn = int (*)(void *);
+using shmbuf_close_fn = void (*)(void *);
 
 std::shared_ptr<AipcWrapper> wrapper;
 std::shared_ptr<void> manager;
@@ -48,9 +54,22 @@ set_fn set_user, set_adaptive;
 get_fn get_user, get_adaptive;
 int events_started;
 std::mutex native_mutex;
+std::mutex audio_mutex;
 std::atomic<unsigned> token_id{0};
+std::atomic<bool> audio_analyzer_enabled{false};
+std::atomic<bool> audio_playing{false};
 long long timer_end = -1;
 constexpr const char *timer_token = "amzn1.as-ct.v1.Domain:Application:NotificationsV4#DNID#hassmic-timer";
+constexpr std::size_t audio_slot_bytes = 1024;
+constexpr std::size_t audio_slot_frames = audio_slot_bytes / (2 * sizeof(std::int16_t));
+std::int16_t audio_slot[audio_slot_frames * 2];
+std::size_t audio_slot_used;
+void *shmbuffer_lib;
+void *audio_shmbuf;
+shmbuf_write_fn shmbuf_write;
+bool audio_shmbuf_failed;
+bool audio_write_warned;
+static_assert(sizeof(audio_slot) == audio_slot_bytes);
 
 bool utf8_text(const char *s, std::size_t &n)
 {
@@ -85,6 +104,35 @@ std::string json_string(const char *s, std::size_t n)
     out.push_back('"'); return out;
 }
 
+bool start_audio_shmbuf_locked()
+{
+    if (audio_shmbuf) return true;
+    if (audio_shmbuf_failed) return false;
+    shmbuffer_lib = dlopen("libshmbuffer.so", RTLD_NOW | RTLD_LOCAL);
+    if (!shmbuffer_lib) { audio_shmbuf_failed = true; return false; }
+    auto create = reinterpret_cast<shmbuf_create_fn>(dlsym(shmbuffer_lib, "_Z12ShmbufCreatePKcjj"));
+    auto open = reinterpret_cast<shmbuf_open_fn>(dlsym(shmbuffer_lib, "_Z10ShmbufOpenPKc11SHMBUF_MODE"));
+    shmbuf_write = reinterpret_cast<shmbuf_write_fn>(dlsym(shmbuffer_lib, "_Z11ShmbufWriteP9ShmbufH_tPKvi"));
+    auto get_size = reinterpret_cast<shmbuf_size_fn>(dlsym(shmbuffer_lib, "_Z16ShmbufGetMsgSizeP9ShmbufH_t"));
+    auto close = reinterpret_cast<shmbuf_close_fn>(dlsym(shmbuffer_lib, "_Z11ShmbufCloseP9ShmbufH_t"));
+    if (!create || !open || !shmbuf_write || !get_size || !close) {
+        audio_shmbuf_failed = true;
+        return false;
+    }
+    audio_shmbuf = open("gadgets-pcm", 1);
+    if (!audio_shmbuf) {
+        create("gadgets-pcm", audio_slot_bytes, 10);
+        audio_shmbuf = open("gadgets-pcm", 1);
+    }
+    if (!audio_shmbuf || get_size(audio_shmbuf) != static_cast<int>(audio_slot_bytes)) {
+        if (audio_shmbuf) close(audio_shmbuf);
+        audio_shmbuf = nullptr;
+        audio_shmbuf_failed = true;
+        return false;
+    }
+    return true;
+}
+
 bool event(const char *name, const std::string &json)
 {
     if (!wrapper) return false;
@@ -93,6 +141,31 @@ bool event(const char *name, const std::string &json)
     if (!payload.addStringParam(name, false) || !payload.addCharVectorParam(document)) return false;
     std::string event_name(name);
     return wrapper->sendEvent(static_cast<AipcWrapperEvents>(1), event_name, payload);
+}
+
+bool audio_player_state_event(const char *state)
+{
+    if (!wrapper) return false;
+    AipcPayload payload{std::string()};
+    std::string name("SpotifyStateChanged");
+    return payload.addStringParam(name, false) && payload.addStringParam(state, false) &&
+           wrapper->sendEvent(static_cast<AipcWrapperEvents>(1), name, payload);
+}
+
+bool enter_disco_event()
+{
+    if (!wrapper) return false;
+    AipcPayload payload{std::string()};
+    std::string name("ENTER_THE_DISCO");
+    return payload.addStringParam(name, false) &&
+           wrapper->sendEvent(static_cast<AipcWrapperEvents>(1), name, payload);
+}
+
+bool send_audio_state_locked(bool playing)
+{
+    if (playing && !enter_disco_event()) return false;
+    if (playing) usleep(100000);
+    return audio_player_state_event(playing ? "PLAYING" : "STOPPED");
 }
 
 bool power_event(int on)
@@ -192,6 +265,56 @@ extern "C" int displayd_native_start(void)
 {
     std::lock_guard<std::mutex> guard(native_mutex);
     return start_events_locked();
+}
+
+extern "C" int displayd_native_audio_analyzer(int on)
+{
+    if (on != 0 && on != 1) return 0;
+    std::lock_guard<std::mutex> native_guard(native_mutex);
+    if (!start_events_locked()) return 0;
+    std::lock_guard<std::mutex> audio_guard(audio_mutex);
+    if (on && !start_audio_shmbuf_locked()) return 0;
+    try {
+        if (!send_audio_state_locked(on && audio_playing.load())) return 0;
+    } catch (...) { return 0; }
+    audio_slot_used = 0;
+    audio_analyzer_enabled.store(on != 0);
+    return 1;
+}
+
+extern "C" int displayd_native_audio_analyzer_state(int playing)
+{
+    if (playing != 0 && playing != 1) return 0;
+    std::lock_guard<std::mutex> guard(native_mutex);
+    bool changed = audio_playing.exchange(playing != 0) != (playing != 0);
+    if (!audio_analyzer_enabled.load() || !changed) return 1;
+    try {
+        bool ok = send_audio_state_locked(playing != 0);
+        if (!playing) { std::lock_guard<std::mutex> audio_guard(audio_mutex); audio_slot_used = 0; }
+        return ok;
+    } catch (...) { return 0; }
+}
+
+extern "C" void displayd_native_audio_feed(const std::int16_t *pcm, std::size_t frames)
+{
+    if (!pcm || !frames || !audio_analyzer_enabled.load() || !audio_playing.load()) return;
+    std::lock_guard<std::mutex> guard(audio_mutex);
+    if (!audio_analyzer_enabled.load() || !audio_playing.load() || !audio_shmbuf) return;
+    while (frames) {
+        const std::size_t available = audio_slot_frames - audio_slot_used;
+        const std::size_t count = frames < available ? frames : available;
+        std::memcpy(audio_slot + audio_slot_used * 2, pcm, count * 2 * sizeof(*pcm));
+        audio_slot_used += count;
+        pcm += count * 2;
+        frames -= count;
+        if (audio_slot_used == audio_slot_frames) {
+            if (shmbuf_write(audio_shmbuf, audio_slot, 1) < 0 && !audio_write_warned) {
+                std::fputs("displayd audio bridge: ShmbufWrite failed\n", stderr);
+                audio_write_warned = true;
+            }
+            audio_slot_used = 0;
+        }
+    }
 }
 
 extern "C" int displayd_native_power(int on)

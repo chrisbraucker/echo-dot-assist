@@ -7,7 +7,7 @@
 #include <string.h>
 #include <pthread.h>
 
-static int ready, power = 1, brightness = 50, adaptive = 1, hours24;
+static int ready, power = 1, brightness = 50, adaptive = 1, hours24, audio_analyzer;
 static pthread_mutex_t start_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int displayd_text_valid(const char *s, size_t *bytes)
@@ -203,5 +203,29 @@ int displayd_volume(int level)
     return displayd_native_volume(level) ? 0 : -1;
 #else
     { char v[8]; snprintf(v, sizeof v, "%d", level); fake_call("volume", v); return 0; }
+#endif
+}
+
+int displayd_audio_analyzer(int set)
+{
+    if (!displayd_start()) return -1;
+    if (set < 0) return audio_analyzer;
+    if (set > 1) return -1;
+#if defined(__ANDROID__) && defined(HASSMIC_DISPLAYD)
+    if (!displayd_native_audio_analyzer(set)) return -1;
+#else
+    fake_call("audio_analyzer", set ? "PLAYING" : "STOPPED");
+#endif
+    return audio_analyzer = set;
+}
+
+int displayd_audio_analyzer_playing(int playing)
+{
+    if (playing != 0 && playing != 1) return -1;
+    if (!displayd_start()) return -1;
+#if defined(__ANDROID__) && defined(HASSMIC_DISPLAYD)
+    return displayd_native_audio_analyzer_state(playing) ? 0 : -1;
+#else
+    fake_call("audio_analyzer", playing ? "PLAYING" : "STOPPED"); return 0;
 #endif
 }

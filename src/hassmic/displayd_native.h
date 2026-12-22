@@ -1,11 +1,16 @@
 #ifndef DISPLAYD_NATIVE_H
 #define DISPLAYD_NATIVE_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 int displayd_native_start(void);
+int displayd_native_audio_analyzer(int on);
+int displayd_native_audio_analyzer_state(int playing);
 int displayd_native_power(int on);
 int displayd_native_timezone(const char *zone);
 int displayd_native_time_format(int hours24);
@@ -17,6 +22,7 @@ int displayd_native_render(const char *text, int timeout_ms);
 int displayd_native_timer_set(long long left_ms);
 int displayd_native_timer_clear(void);
 int displayd_native_volume(int level);
+void displayd_native_audio_feed(const int16_t *pcm, size_t frames);
 
 #ifdef __cplusplus
 }

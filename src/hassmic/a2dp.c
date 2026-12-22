@@ -664,6 +664,7 @@ static long r_dropped;
 static pthread_mutex_t r_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t r_cond = PTHREAD_COND_INITIALIZER;
 static atomic_int streaming;                            /* AVDTP says the source plays */
+static atomic_int analyzer_playing;                     /* only 48 kHz output can feed DisplayD's analyzer */
 static atomic_int gap_max, gaps_long, dry_count;       /* per log interval: longest pause between media packets (ms),
                                                            pauses over 100 ms, times the buffer ran dry */
 
@@ -737,6 +738,8 @@ static void *player(void *arg)
             if (bt_open(rr, 2)) { usleep(200000); continue; }
             open = 1; rate = rr; LOGT(LOG_MUSIC, "a2dp: output open, %u Hz\n", rr);
         }
+        int analyzer = rr == 48000 && atomic_load(&streaming) && !atomic_load(&yielded);
+        if (atomic_exchange(&analyzer_playing, analyzer) != analyzer) displayd_audio_analyzer_playing(analyzer);
         music_duck(buf, out, rr, &duck_g, duck_active() ? settings_duck_gain() : 1);       /* under the voice assistant, ours or another Echo's (duck.c) */
         while (bt_queued_us() > MIXER_US) usleep(5000);
         for (size_t i = 0; i < 2 * out; i++) { int v = buf[i] < 0 ? -buf[i] : buf[i]; if (v > peak) peak = v; }
@@ -777,6 +780,8 @@ static void set_streaming(int on)
     if (atomic_exchange(&streaming, on) == on) return;
     LOGT(LOG_MUSIC, "a2dp: %s\n", on ? "streaming" : "stream stopped");
     core_music(music_src, on);
+    atomic_store(&analyzer_playing, 0);
+    displayd_audio_analyzer_playing(0);
     if (!on) displayd_render("⏸", 2);
     if (on && av.l && av.l->avctp) avrcp_metadata_start(av.l);
 }
@@ -2420,7 +2425,10 @@ void a2dp_pause(void)
     if (!atomic_load(&streaming)) return;
     atomic_store(&button_paused_at, 0);
     if (atomic_load(&avrcp_links)) { atomic_store(&key_req, KEY_PAUSE); hci_poke(); return; }
-    if (!atomic_exchange(&yielded, 1)) LOGT(LOG_MUSIC, "a2dp: no remote control: silent while the other source plays\n");
+    if (!atomic_exchange(&yielded, 1)) {
+        atomic_store(&analyzer_playing, 0); displayd_audio_analyzer_playing(0);
+        LOGT(LOG_MUSIC, "a2dp: no remote control: silent while the other source plays\n");
+    }
 }
 
 /* "<wake word>, stop": pause as the button does (the button resumes it); without AVRCP, play nothing until the
@@ -2429,7 +2437,7 @@ int a2dp_stop(void)
 {
     if (!atomic_load(&streaming) || atomic_load(&yielded)) return 0;
     if (atomic_load(&avrcp_links)) { atomic_store(&button_paused_at, ms()); atomic_store(&key_req, KEY_PAUSE); hci_poke(); }
-    else atomic_store(&yielded, 1);
+    else { atomic_store(&yielded, 1); atomic_store(&analyzer_playing, 0); displayd_audio_analyzer_playing(0); }
     LOGT(LOG_MUSIC, "a2dp: told to stop: %s\n", atomic_load(&avrcp_links) ? "paused" : "no remote control, silent");
     return 1;
 }

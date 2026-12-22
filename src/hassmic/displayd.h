@@ -14,6 +14,8 @@ int displayd_media_title(const char *artist, const char *title);
 int displayd_timer_set(long long left_ms);
 int displayd_timer_clear(void);
 int displayd_volume(int level);
+int displayd_audio_analyzer(int set); /* -1 reads; set is 0 or 1 */
+int displayd_audio_analyzer_playing(int playing);
 int displayd_text_valid(const char *text, size_t *bytes);
 
 #endif
