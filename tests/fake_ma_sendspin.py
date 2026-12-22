@@ -77,6 +77,11 @@ async def approve(server, cid):
     """the operator approves the unpaired device (14: approve_unpaired)"""
     await (server.approve_unpaired if hasattr(server, "approve_unpaired") else server.trust_unpaired)(cid)
 
+
+class RawMessage:
+    def __init__(self, value): self.value = value
+    def to_json(self): return json.dumps(self.value)
+
 PORT, PORT2, PORT3, PORT4, PORT5, PORT6 = 16958, 16960, 16963, 16965, 16968, 16971      # the six players' Sendspin ports
 
 
@@ -154,7 +159,7 @@ async def paired(env, state):
         dial(server, f"ws://127.0.0.1:{PORT}/sendspin")
         cid = await asyncio.wait_for(added.get(), 15)
         client = server.get_client(cid)
-        check(re.fullmatch(r"Echo Dot 3( [0-9a-f]{6})?", client.info.name or "") and "player@v1" in client.info.supported_roles, f"hello over the encrypted session: {client.info.name!r} {client.info.supported_roles}")
+        check(re.fullmatch(r"Echo (?:Dot 3|AEOCZ)( [0-9a-f]{6})?", client.info.name or "") and "player@v1" in client.info.supported_roles, f"hello over the encrypted session: {client.info.name!r} {client.info.supported_roles}")
         check(open(os.path.join(state, "sendspin.key"), "rb").read().__len__() == 32, "identity key persisted")
         dialect = "aiosendspin 9 dialect" if LEGACY else "spec 1.0"
         check(await until(lambda: f"encrypted session up (sentinel key, {dialect})" in log()),     # through the log reader
@@ -675,6 +680,45 @@ async def same_key(env, state):
         proc.terminate(); await a.close(); await b.close()
 
 
+async def paused_display(env, state):
+    # A restored paused track may briefly arrive with a playing group state; its zero playback speed remains authoritative.
+    open(os.path.join(state, "sendspin.unpaired"), "w").write("1")
+    trace = os.path.join(state, "displayd")
+    env = dict(env, HASSMIC_FAKE_DISPLAYD="1", HASSMIC_FAKE_DISPLAYD_LOG=trace)
+    proc, _ = player(state, 16992, 16993, env)
+    loop = asyncio.get_running_loop()
+    server = server_of(loop, Identity.generate(), "fake-ma", InMemoryServerPairingStore())
+    added = asyncio.Queue()
+    server.add_event_listener(lambda _srv, ev: isinstance(ev, ClientAddedEvent) and added.put_nowait(ev.client_id))
+    title = "Saved Artist - Saved Title"
+    title_hex = title.encode().hex()
+    def rendered():
+        if not os.path.exists(trace): return False
+        with open(trace) as f: return title_hex in f.read()
+    def metadata_message(speed): return RawMessage({"type": "server/state", "payload": {"metadata": {
+        "artist": "Saved Artist", "title": "Saved Title", "progress": {"track_progress": 12000,
+        "track_duration": 180000, "playback_speed": speed}}}})
+    try:
+        await server.start_server(port=16994, discover_clients=False)
+        dial(server, "ws://127.0.0.1:16992/sendspin")
+        cid = await asyncio.wait_for(added.get(), 15)
+        client = server.get_client(cid)
+        await approve(server, cid)
+        await until(lambda: client.role("player@v1") is not None and client.role("controller@v1") is not None)
+        client.send_message(RawMessage({"type": "group/update", "payload": {"playback_state": "playing"}}))
+        client.send_message(metadata_message(0))
+        await asyncio.sleep(0.2)
+        check(not rendered(), "restored paused metadata after a brief playing group does not render the title")
+        client.send_message(RawMessage({"type": "group/update", "payload": {"playback_state": "paused"}}))
+        client.send_message(RawMessage({"type": "group/update", "payload": {"playback_state": "playing"}}))
+        await asyncio.sleep(0.2)
+        check(not rendered(), "the same paused track stays off the display until its progress resumes")
+        client.send_message(metadata_message(1000))
+        check(await until(rendered), "the title appears when the restored track's playback speed resumes")
+    finally:
+        proc.terminate(); await server.close()
+
+
 async def multichannel(env, state):
     # ---- Music Assistant 2.11's sets (aiosendspin 14): the group the server stores on a speaker, which mass.c finds the
     # set's player by (issue #385).  Offered while the player holds no pairing record (as set_output_delay), then only
@@ -744,13 +788,10 @@ async def multichannel(env, state):
               f"an unpaired server beside a pairing record: neither the group nor the delay offered ({r and r.state_supported_commands})")
         check(r and r.multichannel_group == group, "but the group reported to it (Music Assistant finds the set by it)")
         # sent all the same (raw: the library sends neither unoffered): refused, nothing changed
-        class Raw:
-            def __init__(self, d): self.d = d
-            def to_json(self): return json.dumps(self.d)
         stranger = MultichannelGroup(id=secrets.token_urlsafe(32), name="Fremd", speakers=[MultichannelSpeaker(channel="front_right")])
-        other.get_client(cid).send_message(Raw({"type": "server/command", "payload": {"player": {
+        other.get_client(cid).send_message(RawMessage({"type": "server/command", "payload": {"player": {
             "command": "set_multichannel_group", "multichannel_group": stranger.to_dict()}}}))
-        other.get_client(cid).send_message(Raw({"type": "server/command", "payload": {"player": {
+        other.get_client(cid).send_message(RawMessage({"type": "server/command", "payload": {"player": {
             "command": "set_output_delay", "output_delay_ms": 777}}}))
         await until(lambda: "a multichannel group from a server that may not set one, ignored" in log(), 5); await asyncio.sleep(1)
         delay = os.path.join(state, "sendspin.delay")
@@ -797,7 +838,10 @@ async def main():
         return lines
     parts = [part(paired), part(server_restart), part(unpaired_off), part(unpaired_switch), part(stop_music),
              part(lambda env, state: stop_music(env, state, quiet=True)), part(stop_checked),
-             part(lambda env, state: stop_checked(env, state, "off")), part(lambda env, state: stop_checked(env, state, "low")), part(stale_link), part(same_key)] + ([part(multichannel)] if V14 else [])
+             part(lambda env, state: stop_checked(env, state, "off")), part(lambda env, state: stop_checked(env, state, "low")),
+             part(stale_link), part(same_key)]
+    if open(os.path.join(ROOT, "build", ".device")).read().strip() == "cheesecake": parts.append(part(paused_display))
+    if V14: parts.append(part(multichannel))
     for lines in await asyncio.gather(*parts):
         print("\n".join(lines))
     print("FAILED" if check.failed else "all good")

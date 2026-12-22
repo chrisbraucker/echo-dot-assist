@@ -1006,6 +1006,11 @@ static const char *formats_json(void)
 
 /* the track's position now, by our clock, for the screen (state 0 stopped, 1 playing, 2 paused; playback_speed 0 is
  * paused too) */
+static int music_playing(const struct session *s)
+{
+    return s->group_playing && (!s->m_known || s->m_speed != 0);
+}
+
 static void music_progress(struct session *s, int state)
 {
     if (state == 1 && s->m_known && !s->m_speed) state = 2;
@@ -1044,6 +1049,7 @@ static void meta_apply(struct session *s, const char *j, long long t_recv)     /
     }
     /* 9.1.1 sends what changed (diff_update: left out = unchanged); 1.0 the whole state each time (snapshot_update,
      * None left out): there a field not in it is empty, and only timestamp is everything cleared */
+    int was_playing = music_playing(s);
     char old_title[sizeof s->m_title], old_artist[sizeof s->m_artist];
     snprintf(old_title, sizeof old_title, "%s", s->m_title); snprintf(old_artist, sizeof old_artist, "%s", s->m_artist);
     char *f[3] = { s->m_title, s->m_artist, s->m_album }; static const char *k[3] = { "title", "artist", "album" };
@@ -1064,8 +1070,8 @@ static void meta_apply(struct session *s, const char *j, long long t_recv)     /
     } else if (js_field(sec, "progress", prog, sizeof prog) || s->spec) s->m_known = 0;   /* null (1.0: left out): no position any more */
     else if (!changed) return;
     music_progress(s, s->group_playing ? 1 : s->m_known ? 2 : 0);
-    if (board.displayd && s->group_playing && s->m_title[0] &&
-        (strcmp(old_title, s->m_title) || strcmp(old_artist, s->m_artist))) displayd_media_title(s->m_artist, s->m_title);
+    if (board.displayd && music_playing(s) && s->m_title[0] &&
+        (strcmp(old_title, s->m_title) || strcmp(old_artist, s->m_artist) || !was_playing)) displayd_media_title(s->m_artist, s->m_title);
 }
 
 /* 1.0: metadata whose timestamp is ahead is the next track's (sent up to 20 s early): held until then and applied by
@@ -1287,13 +1293,13 @@ static void on_json(struct session *s, char *j, long long t_recv)
             char title[sizeof s->m_title], artist[sizeof s->m_artist];
             LOGT(LOG_MUSIC, "sendspin: group %s\n", str);
             pthread_mutex_lock(&s->meta_lock);
-            int was_playing = s->group_playing, started = playing && !was_playing;
+            int was_playing = s->group_playing, started = playing && !s->group_playing;
             s->group_playing = playing;
             if ((screen_present() || board.displayd) && s->admitted) {
                 music_progress(s, playing ? 1 : !strcmp(str, "paused") ? 2 : 0);
                 show_pause = board.displayd && was_playing &&
                     (!strcmp(str, "paused") || !strcmp(str, "stopped"));
-                if (board.displayd && started && s->m_title[0]) {
+                if (board.displayd && started && music_playing(s) && s->m_title[0]) {
                     snprintf(title, sizeof title, "%s", s->m_title); snprintf(artist, sizeof artist, "%s", s->m_artist); render = 1;
                 }
             }
