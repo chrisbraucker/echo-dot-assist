@@ -2,6 +2,7 @@
 #ifndef SENDSPIN_H
 #define SENDSPIN_H
 #include <stddef.h>
+#include <stdint.h>
 int  sendspin_start(int port);                          /* listener + player threads; the server dials us */
 void sendspin_init(void);                               /* keys only: for printing the pairing token */
 void sendspin_pairing_token(char *out, size_t outsz);   /* what the operator pastes into the server to pair */
@@ -14,7 +15,11 @@ void sendspin_pause(void);                              /* another source starte
 void sendspin_volume_changed(int percent);              /* volume changed locally: tell the server */
 void sendspin_mdns(int port, char *out, size_t outsz);  /* <service> element for the avahi service file */
 int  sendspin_unpaired(int set);                        /* unpaired servers may play: -1 asks, 0/1 sets (kept in the state) */
+int  sendspin_source(int set);                          /* Bluetooth audio to a connected Sendspin server: -1 asks, 0/1 sets */
 int  sendspin_linked(void);                             /* a server holds the player now */
+int  sendspin_source_ready(void);                       /* paired spec 1.0 server activated source@v1 */
+void sendspin_source_signal(int present);               /* Bluetooth input became present/absent */
+void sendspin_source_pcm(const int16_t *pcm, unsigned frames, unsigned channels, unsigned rate);
 int  sendspin_expected(void);                           /* a server held the player role here: it ought to come back */
 int  sendspin_control(const char *cmd, long long arg);  /* a controller command (play, pause, next, previous, stop,
                                                            volume arg, mute arg, seek arg ms, repeat_*, shuffle,
