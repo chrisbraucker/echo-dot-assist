@@ -45,6 +45,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "audio.h"
+#include "a2dp.h"
 #include "board.h"
 #include "btout.h"
 #include "core.h"
@@ -167,6 +168,15 @@ static long long tf_client_time(long long server_us)
     pthread_mutex_lock(&tf_lock);
     double d = tf.use_drift ? tf.drift : 0;
     long long t = llround(((double)server_us - tf.offset + d * (double)tf.last) / (1 + d));
+    pthread_mutex_unlock(&tf_lock);
+    return t;
+}
+
+static long long tf_server_time(long long client_us)
+{
+    pthread_mutex_lock(&tf_lock);
+    double d = tf.use_drift ? tf.drift : 0;
+    long long t = llround((double)client_us * (1 + d) + tf.offset - d * (double)tf.last);
     pthread_mutex_unlock(&tf_lock);
     return t;
 }
@@ -609,7 +619,8 @@ void sendspin_pairing_token(char *out, size_t outsz)
 struct session {
     struct ws ws; struct noise_cs tx, rx; pthread_mutex_t send_lock;
     uint8_t server_pub[32], hs_hash[32], new_psk[32]; char server_id[48]; int psk_cat;
-    int spec;                          /* the server speaks spec 1.0 (aiosendspin 10.x), else 9.1.1's dialect */
+    int spec, source_offered, source_worker, source_restart_needed;
+    pthread_t source_tid;                            /* source is advertised only on paired sessions with PCM support */
     int activated, admitted, rank, player_active, controller_active, state_sent, available_sent, pairing, closing; long long activated_at;
     _Atomic long long rx_at;           /* raw_us() of the last message read (arbitrate's question: is it alive?) */
     atomic_int probe;                  /* arbitrate asks: send client/time now, not after the nap */
@@ -630,13 +641,26 @@ struct session {
      * until meta_at; meta_lock: these and the m_ fields above (the session's thread and the time thread) */
     pthread_mutex_t meta_lock; char *meta_due; long long meta_at;
     int meta_role, art_role;                         /* metadata@v1, artwork@v1 active: their state goes with them */
+    pthread_mutex_t source_lock; pthread_cond_t source_cond;
+    int source_active, source_playback, source_signal, source_pending, source_open, source_stop, source_decline;
+    long long source_last_feed;
+    unsigned source_rate, source_open_rate; size_t source_head, source_count;
+    /* SBC callbacks can arrive in packet bursts, so keep their timestamps on one sample clock across queue drains. */
+    long long source_first_us, source_next_us; unsigned source_first_rem, source_next_rem; int source_timeline;
+    int16_t source_pcm[7200 * 2];                    /* bounded to 150 ms at 48 kHz; stale backlog is dropped */
+    atomic_int source_state_dirty;
 };
 
 /* At most one admitted connection; the others are provisional until their first server/activate decides. */
 static pthread_mutex_t adm_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct session *admitted;
 static struct session *live[16];        /* sessions past the handshake (adm_lock): switching unpaired access closes the idle ones */
+static atomic_int source_ready;
+static atomic_int source_enabled;
 static long long paused_by_button_at;
+#define SOURCE_NAME_MAX 64
+static pthread_mutex_t source_name_lock = PTHREAD_MUTEX_INITIALIZER;
+static char source_name[SOURCE_NAME_MAX + 1];
 
 static int js_str(const char *j, const char *key, char *out, size_t outsz)
 {
@@ -718,6 +742,33 @@ static int js_ustr(const char *j, const char *key, char *out, size_t outsz)
     return 0;
 }
 
+static void source_name_set(const char *sec)
+{
+    char input[256] = "", next[SOURCE_NAME_MAX + 1]; size_t in = 0, out = 0;
+    js_ustr(sec, "name", input, sizeof input);
+    size_t input_len = strlen(input);
+    while (in < input_len && out < SOURCE_NAME_MAX) {
+        unsigned char c = (unsigned char)input[in];
+        size_t bytes = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+        if (!bytes) { in++; continue; }
+        if (in + bytes > input_len) break;
+        int valid = 1;
+        for (size_t i = 1; i < bytes; i++) if (!input[in + i] || ((unsigned char)input[in + i] & 0xC0) != 0x80) valid = 0;
+        if (bytes == 3 && ((c == 0xE0 && (unsigned char)input[in + 1] < 0xA0) ||
+                           (c == 0xED && (unsigned char)input[in + 1] >= 0xA0))) valid = 0;
+        if (bytes == 4 && ((c == 0xF0 && (unsigned char)input[in + 1] < 0x90) ||
+                           (c == 0xF4 && (unsigned char)input[in + 1] >= 0x90))) valid = 0;
+        if (!valid) { in++; continue; }
+        if (out + bytes > SOURCE_NAME_MAX) break;
+        if (bytes == 1 && (c < 0x20 || c == 0x7F)) { in++; continue; }
+        memcpy(next + out, input + in, bytes); in += bytes; out += bytes;
+    }
+    next[out] = 0;
+    pthread_mutex_lock(&source_name_lock);
+    if (strcmp(source_name, next)) { memcpy(source_name, next, out + 1); save_file("sendspin.source_name", next, out); }
+    pthread_mutex_unlock(&source_name_lock);
+}
+
 /* the text of "key": [ ... ] or { ... }, for a substring test or a nested lookup */
 static int js_section(const char *j, const char *key, char *out, size_t outsz)
 {
@@ -772,6 +823,197 @@ static int send_json_forced(struct session *s, const struct noise_cs *rekey, con
     return rc;
 }
 
+#define SOURCE_QUEUE_FRAMES 7200
+#define SOURCE_CHUNK_FRAMES 4800
+
+static int source_rate_ok(unsigned rate) { return rate == 16000 || rate == 44100 || rate == 48000; }
+
+static void source_name_json(char *out, size_t cap, const char *name)
+{
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p && n + 1 < cap; p++) {
+        if (*p == '"' || *p == '\\') { if (n + 2 >= cap) break; out[n++] = '\\'; out[n++] = (char)*p; }
+        else if (*p < 0x20) { if (n + 6 >= cap) break; n += (size_t)snprintf(out + n, cap - n, "\\u%04x", *p); }
+        else out[n++] = (char)*p;
+    }
+    out[n] = 0;
+}
+
+static void source_advance(long long *us, unsigned *rem, size_t frames, unsigned rate)
+{
+    uint64_t n = (uint64_t)frames * 1000000 + *rem;
+    *us += n / rate; *rem = n % rate;
+}
+
+static int source_start(struct session *s, unsigned rate)
+{
+    return send_json(s, "{\"type\":\"client-stream/start\",\"payload\":{\"source\":{\"codec\":\"pcm\",\"sample_rate\":%u,\"channels\":2,\"bit_depth\":16}}}", rate);
+}
+
+static int source_end(struct session *s)
+{
+    return send_json(s, "{\"type\":\"client-stream/end\",\"payload\":{}}");
+}
+
+static int source_audio(struct session *s, long long capture_us, const int16_t *pcm, size_t frames)
+{
+    uint8_t msg[9 + SOURCE_CHUNK_FRAMES * 4], out[9 + SOURCE_CHUNK_FRAMES * 4 + NOISE_TAG];
+    if (!frames || frames > SOURCE_CHUNK_FRAMES) return -1;
+    msg[0] = 12;
+    uint64_t ts = (uint64_t)tf_server_time(capture_us);
+    for (int i = 0; i < 8; i++) msg[8 - i] = (uint8_t)(ts >> (i * 8));
+    memcpy(msg + 9, pcm, frames * 4);              /* source PCM is interleaved little-endian signed 16-bit */
+    pthread_mutex_lock(&s->send_lock);
+    if (s->quiet || s->closing) { pthread_mutex_unlock(&s->send_lock); return 1; }
+    size_t n = noise_encrypt(&s->tx, msg, 9 + frames * 4, out);
+    int rc = ws_send(&s->ws, WS_BINARY, out, n);
+    pthread_mutex_unlock(&s->send_lock);
+    return rc;
+}
+
+static void *source_thread(void *arg)
+{
+    struct session *s = arg;
+    for (;;) {
+        enum { SRC_NONE, SRC_START, SRC_END, SRC_DATA } action = SRC_NONE;
+        unsigned rate = 0; size_t frames = 0; long long capture_us = 0;
+        int16_t pcm[SOURCE_CHUNK_FRAMES * 2];
+        pthread_mutex_lock(&s->source_lock);
+        while (!s->closing && action == SRC_NONE) {
+            if (s->source_signal && s->source_last_feed && raw_us() - s->source_last_feed > 1500000) {
+                s->source_signal = 0; s->source_rate = 0; s->source_head = s->source_count = s->source_timeline = 0;
+                atomic_store(&s->source_state_dirty, 1);
+            }
+            if (s->source_stop || (s->source_open && (!s->source_active || !s->source_playback))) {
+                int restart = s->source_pending && s->source_active && s->source_playback;
+                s->source_stop = 0; s->source_open = 0; if (!restart) s->source_pending = 0;
+                s->source_count = 0; s->source_timeline = 0; action = SRC_END;
+            } else if (s->source_decline) {
+                s->source_decline = 0; action = SRC_END;
+            } else if (s->source_pending && s->source_active && s->source_playback && s->source_signal && s->source_rate) {
+                if (!source_rate_ok(s->source_rate)) {
+                    s->source_pending = 0; action = SRC_END;
+                } else if (tf_synced(NULL)) {
+                    s->source_pending = 0; s->source_open = 1; s->source_open_rate = rate = s->source_rate;
+                    s->source_count = 0; s->source_timeline = 0; action = SRC_START;
+                } else {
+                    struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_nsec += 20000000;
+                    if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+                    pthread_cond_timedwait(&s->source_cond, &s->source_lock, &until);
+                }
+            } else if (s->source_open && s->source_rate && s->source_rate != s->source_open_rate) {
+                if (!source_rate_ok(s->source_rate)) {
+                    s->source_open = 0; s->source_count = 0; s->source_timeline = 0; action = SRC_END;
+                } else {
+                    s->source_open_rate = rate = s->source_rate; s->source_count = 0; s->source_timeline = 0; action = SRC_START;
+                }
+            } else if (s->source_open && s->source_count >= (s->source_open_rate / 50)) {
+                rate = s->source_open_rate;
+                frames = rate / 50;
+                long long arrived = raw_us() - (long long)frames * 1000000 / rate;
+                long long err = arrived - s->source_first_us;
+                long long adjust = err > 200000 || err < -200000 ? err : err / 64;
+                s->source_first_us += adjust; s->source_next_us += adjust;
+                if (adjust == err && err) fprintf(stderr, "sendspin: source timestamp resynced %+lld ms\n", err / 1000);
+                capture_us = s->source_first_us;
+                for (size_t i = 0; i < frames; i++) {
+                    size_t at = (s->source_head + i) % SOURCE_QUEUE_FRAMES * 2;
+                    pcm[2 * i] = s->source_pcm[at]; pcm[2 * i + 1] = s->source_pcm[at + 1];
+                }
+                s->source_head = (s->source_head + frames) % SOURCE_QUEUE_FRAMES;
+                s->source_count -= frames; source_advance(&s->source_first_us, &s->source_first_rem, frames, rate); action = SRC_DATA;
+            } else {
+                if ((s->source_pending && s->source_signal && s->source_rate) || (s->source_open && s->source_signal)) {
+                    struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_nsec += 20000000;
+                    if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+                    pthread_cond_timedwait(&s->source_cond, &s->source_lock, &until);
+                } else pthread_cond_wait(&s->source_cond, &s->source_lock);
+            }
+        }
+        int closing = s->closing;
+        pthread_mutex_unlock(&s->source_lock);
+        if (closing) return NULL;
+        long long send_started = raw_us();
+        int rc = action == SRC_START ? source_start(s, rate) : action == SRC_END ? source_end(s) :
+                 action == SRC_DATA ? source_audio(s, capture_us, pcm, frames) : 0;
+        long long send_ms = (raw_us() - send_started) / 1000;
+        if (action == SRC_DATA && send_ms > 50)
+            fprintf(stderr, "sendspin: source audio send took %lld ms (%zu frames)\n", send_ms, frames);
+        if (rc < 0) { s->closing = 1; shutdown(s->ws.fd, SHUT_RDWR); return NULL; }
+        if (!rc && action == SRC_START) fprintf(stderr, "sendspin: Bluetooth source stream start (%u Hz, stereo PCM)\n", rate);
+        if (!rc && action == SRC_END) fprintf(stderr, "sendspin: Bluetooth source stream end\n");
+    }
+}
+
+int sendspin_source_ready(void) { return atomic_load(&source_ready); }
+
+void sendspin_source_signal(int present)
+{
+    pthread_mutex_lock(&adm_lock);
+    struct session *s = admitted;
+    if (s) {
+        pthread_mutex_lock(&s->source_lock);
+        if (s->source_active && s->source_signal != !!present) {
+            s->source_signal = !!present;
+            if (!present) {
+                s->source_rate = 0;
+                s->source_head = s->source_count = s->source_timeline = 0;
+                s->source_last_feed = 0;
+            } else s->source_last_feed = raw_us();
+            atomic_store(&s->source_state_dirty, 1);
+            pthread_cond_signal(&s->source_cond);
+        }
+        pthread_mutex_unlock(&s->source_lock);
+    }
+    pthread_mutex_unlock(&adm_lock);
+}
+
+void sendspin_source_pcm(const int16_t *pcm, unsigned frames, unsigned channels, unsigned rate)
+{
+    if (!pcm || !frames || (channels != 1 && channels != 2)) return;
+    pthread_mutex_lock(&adm_lock);
+    struct session *s = admitted;
+    if (s) {
+        pthread_mutex_lock(&s->source_lock);
+        if (s->source_active) {
+            if (!s->source_signal) { s->source_signal = 1; atomic_store(&s->source_state_dirty, 1); }
+            s->source_last_feed = raw_us();
+            int rate_changed = s->source_rate && s->source_rate != rate;
+            s->source_rate = rate;
+            if (rate_changed) s->source_head = s->source_count = s->source_timeline = 0;
+            pthread_cond_signal(&s->source_cond);
+            if (s->source_open && source_rate_ok(rate)) {
+                size_t limit = rate * 150 / 1000, skip = frames > limit ? frames - limit : 0;
+                if (!s->source_timeline) {
+                    s->source_next_us = raw_us() - (long long)frames * 1000000 / rate;
+                    s->source_next_rem = 0; s->source_timeline = 1;
+                }
+                if (!s->source_count) {
+                    s->source_first_us = s->source_next_us; s->source_first_rem = s->source_next_rem;
+                    source_advance(&s->source_first_us, &s->source_first_rem, skip, rate);
+                }
+                if (s->source_count + frames - skip > limit) {
+                    size_t drop = s->source_count + frames - skip - limit;
+                    fprintf(stderr, "sendspin: source queue overflow, dropped %zu frames (%zu ms backlog)\n",
+                            drop, s->source_count * 1000 / rate);
+                    s->source_head = (s->source_head + drop) % SOURCE_QUEUE_FRAMES;
+                    s->source_count -= drop;
+                    source_advance(&s->source_first_us, &s->source_first_rem, drop, rate);
+                }
+                for (size_t i = skip; i < frames; i++) {
+                    size_t at = (s->source_head + s->source_count) % SOURCE_QUEUE_FRAMES * 2;
+                    s->source_pcm[at] = pcm[i * channels];
+                    s->source_pcm[at + 1] = pcm[i * channels + channels - 1];
+                    s->source_count++;
+                }
+                source_advance(&s->source_next_us, &s->source_next_rem, frames, rate);
+            }
+        }
+        pthread_mutex_unlock(&s->source_lock);
+    }
+    pthread_mutex_unlock(&adm_lock);
+}
+
 static void set_quiet(struct session *s, int on) { pthread_mutex_lock(&s->send_lock); s->quiet = on; pthread_mutex_unlock(&s->send_lock); }
 
 /* the commands that change what the player keeps (the delay, the multichannel group): while it holds a pairing
@@ -795,12 +1037,22 @@ static void send_state_vol(struct session *s, int vol)
     char grp[sizeof mc_json + 32] = "";
     pthread_mutex_lock(&mc_lock); if (s->spec && mc_json[0]) snprintf(grp, sizeof grp, ",\"multichannel_group\":%s", mc_json); pthread_mutex_unlock(&mc_lock);
     /* 1.0: the cover's channel in every client/state (the same one again changes nothing); 9.1.1: in client/hello */
+    char source[512] = "", name[SOURCE_NAME_MAX + 1], escaped[SOURCE_NAME_MAX * 6 + 1];
+    pthread_mutex_lock(&s->source_lock);
+    int source_active = s->source_active, source_signal = s->source_signal;
+    pthread_mutex_unlock(&s->source_lock);
+    if (source_active) {
+        pthread_mutex_lock(&source_name_lock); memcpy(name, source_name, sizeof name); pthread_mutex_unlock(&source_name_lock);
+        source_name_json(escaped, sizeof escaped, name);
+        snprintf(source, sizeof source, ",\"source\":{\"signal\":\"%s\",\"supported_commands\":[\"set_name\"]%s%s%s}",
+                 source_signal ? "present" : "absent", name[0] ? ",\"name\":\"" : "", name[0] ? escaped : "", name[0] ? "\"" : "");
+    }
     s->state_owed = 1 == send_json(s, "{\"type\":\"client/state\",\"payload\":{\"available\":%s,\"player\":{\"volume\":%d,\"muted\":%s,\"%s\":%d,"
-                 "\"required_lead_time_ms\":%d,\"min_buffer_ms\":%d,\"supported_commands\":[%s]%s}%s}}",
+                 "\"required_lead_time_ms\":%d,\"min_buffer_ms\":%d,\"supported_commands\":[%s]%s}%s%s}}",
               available ? "true" : "false", vol, atomic_load(&player_muted) ? "true" : "false",
               s->spec ? "output_delay_ms" : "static_delay_ms", atomic_load(&static_delay_ms), LEAD_MS, LEAD_MS,
               !s->spec ? "\"set_static_delay\"" : keeps ? "\"volume\",\"mute\",\"set_output_delay\",\"set_multichannel_group\"" : "\"volume\",\"mute\"",
-              grp, s->spec && screen_present() ? ",\"artwork\":{\"channels\":[{\"source\":\"album\",\"format\":\"jpeg\",\"width\":400,\"height\":400}]}" : "");
+              grp, s->spec && screen_present() ? ",\"artwork\":{\"channels\":[{\"source\":\"album\",\"format\":\"jpeg\",\"width\":400,\"height\":400}]}" : "", source);
     s->state_sent = 1; s->available_sent = available; s->keeps_sent = keeps;
 }
 
@@ -903,8 +1155,9 @@ static void *time_thread(void *arg)
         send_json(s, "{\"type\":\"client/time\",\"payload\":{\"client_transmitted\":%lld}}", raw_us());
         /* first client/state: once the clock is usable, but well inside the server's 5 s initial-state timer; sent
          * unavailable (1.0) when the filter was not there yet, then again once it is */
-        if (s->player_active && !s->state_sent && ((ok && e < 5000) || raw_us() - s->activated_at > 3000000)) send_state(s);
-        else if (s->player_active && !s->available_sent && ok) send_state(s);
+        pthread_mutex_lock(&s->source_lock); int source = s->source_active; pthread_mutex_unlock(&s->source_lock);
+        if ((s->player_active || source) && !s->state_sent && ((ok && e < 5000) || raw_us() - s->activated_at > 3000000)) send_state(s);
+        else if ((s->player_active || source) && !s->available_sent && ok) send_state(s);
         /* The next exchange when the clock will still be within 1 ms (2, 5) at its time, not as it is now: a few
          * samples 200 ms apart leave the drift unsure, and three seconds of it made the offset unsure by tens of ms.
          * A reply read late (the receive thread decoding a burst of chunks, or not scheduled) then counts as much as
@@ -917,7 +1170,13 @@ static void *time_thread(void *arg)
         long long nap = 200000, now = raw_us();
         for (size_t i = 0; tf_synced(NULL) && i < sizeof naps / sizeof naps[0]; i++)
             if (tf_error_at(now + naps[i].nap) < naps[i].within) { nap = naps[i].nap; break; }
-        for (long long t = 50000; t < nap && !s->closing && !atomic_load(&s->probe); t += 50000) { usleep(50000); art_tick(s); meta_tick(s); }
+        for (long long t = 50000; t < nap && !s->closing && !atomic_load(&s->probe); t += 50000) {
+            usleep(50000); art_tick(s); meta_tick(s);
+            if (atomic_exchange(&s->source_state_dirty, 0)) {
+                pthread_mutex_lock(&s->source_lock); source = s->source_active; pthread_mutex_unlock(&s->source_lock);
+                if (source && s->activated && s->admitted && !s->pairing) send_state(s);
+            }
+        }
     }
     return NULL;
 }
@@ -974,11 +1233,12 @@ static int arbitrate(struct session *s)
             fprintf(stderr, "sendspin: the server connected again, its old session did not answer and is closed\n");
             cur->admitted = 0; cur->closing = 1; shutdown(cur->ws.fd, SHUT_RDWR); gone = 1;
         } else if (cur && cur != s) { fprintf(stderr, "sendspin: another server takes over\n"); cur->admitted = 0; goodbye(cur, "another_server"); gone = 1; }
+        if (cur != s) atomic_store(&source_ready, 0);
         if (cur != s) { stream_set(0); q_flush(); tf_reset(); }
         admitted = s; s->admitted = 1;
     }
     pthread_mutex_unlock(&adm_lock);
-    if (gone) screen_music_gone();                      /* the old server's track: the new one tells its own */
+    if (gone) { a2dp_sendspin_ready_changed(); core_settings_changed(); screen_music_gone(); } /* old session's track: the new one tells its own */
     if (!win) { fprintf(stderr, "sendspin: second server turned away, the current one is busier\n"); goodbye(s, "concurrent_attempt"); }
     return win;
 }
@@ -1144,14 +1404,24 @@ static void on_json(struct session *s, char *j, long long t_recv)
         js_str(j, "name", str, sizeof str); LOGT_PRIVATE(LOG_MUSIC, "sendspin: server \"%s\"", str);
         /* 1.0: the player's commands go to client/state, the pairing methods are an object keyed by method.  The
          * 9.1.1 shapes are what that library requires, and what marks a client as its dialect for 10.x.  Forced: 9.1.1
-         * asks for it again after a re-handshake, before its server/activate (1.0 does not ask).  A model with a screen
-         * takes metadata and cover art; Cheesecake takes metadata for its matrix display. */
+         * asks for it again after a re-handshake, before its server/activate (1.0 does not ask).  Screens and the
+         * Cheesecake display take metadata; only models with a screen take artwork. */
         int scr = screen_present();
+        int source_enabled = sendspin_source(-1);
+        s->source_restart_needed = source_enabled && s->spec && s->psk_cat != PSK_LONGTERM;
+        if (source_enabled && s->spec && !s->source_worker) {
+            if (!pthread_create(&s->source_tid, NULL, source_thread, s)) s->source_worker = 1;
+            else fprintf(stderr, "sendspin: source worker unavailable\n");
+        }
+        s->source_offered = source_enabled && s->source_worker && s->spec && s->psk_cat == PSK_LONGTERM;
+        fprintf(stderr, "sendspin: source role offered=%d spec=%d paired=%d\n", s->source_offered,
+                s->spec, s->psk_cat == PSK_LONGTERM);
         send_json_forced(s, NULL, "{\"type\":\"client/hello\",\"payload\":{\"name\":\"%s\",\"device_info\":{\"product_name\":\"%s\","
-                     "\"manufacturer\":\"Amazon\",\"software_version\":\"" VERSION "\"},\"supported_roles\":[\"player@v1\",\"controller@v1\"%s%s],"
+                     "\"manufacturer\":\"Amazon\",\"software_version\":\"" VERSION "\"},\"supported_roles\":[\"player@v1\",\"controller@v1\"%s%s%s],"
                      "\"player@v1_support\":{\"supported_formats\":[%s],\"buffer_capacity\":%u%s},%s"
                      "\"supported_pair_methods\":%s,\"unpaired_access\":{\"enabled\":%s}}}",
                   core_name, board.product, (scr || board.displayd) ? ",\"metadata@v1\"" : "", scr ? ",\"artwork@v1\"" : "",
+                  s->source_offered ? ",\"source@v1\"" : "",
                   formats_json(), BUFFER_CAPACITY,
                   s->spec ? "" : ",\"supported_commands\":[\"volume\",\"mute\"]",
                   scr && !s->spec ? "\"artwork@v1_support\":{\"channels\":[{\"source\":\"album\",\"format\":\"jpeg\",\"media_width\":400,\"media_height\":400}]}," : "",
@@ -1159,8 +1429,9 @@ static void on_json(struct session *s, char *j, long long t_recv)
                   atomic_load(&unpaired_ok) ? "true" : "false");
     } else if (!strcmp(type, "server/activate")) {
         int first = !s->activated, playback = 0, pairing = 0, rekeyed = s->quiet;
+        int activities_present = js_section(j, "activities", sec, sizeof sec);
         if (rekeyed) set_quiet(s, 0);                   /* its receipt ends a re-handshake's quiet period */
-        if (js_section(j, "activities", sec, sizeof sec)) { playback = strstr(sec, "playback") != NULL; pairing = strstr(sec, "pairing") != NULL; }
+        if (activities_present) { playback = strstr(sec, "playback") != NULL; pairing = strstr(sec, "pairing") != NULL; }
         s->rank = playback ? 2 : pairing ? 1 : 0;
         s->activated = 1;
         /* Unpaired access off: a Sentinel or pairing-key session may pair, but not play (spec: pairing_required, close).
@@ -1174,12 +1445,19 @@ static void on_json(struct session *s, char *j, long long t_recv)
         if (s->spec && pairing && s->psk_cat == PSK_LONGTERM) { fprintf(stderr, "sendspin: paired server asked to pair, refused\n"); goodbye(s, "unauthorized"); return; }
         if (first && !arbitrate(s)) return;
         if (!s->admitted) return;
+        if (s->source_restart_needed && s->psk_cat == PSK_LONGTERM && !s->source_offered) {
+            fprintf(stderr, "sendspin: paired source role needs a fresh hello; reconnecting\n");
+            goodbye(s, "restart"); return;
+        }
         if (playback && strcmp(last_playback_server, s->server_id)) {
             snprintf(last_playback_server, sizeof last_playback_server, "%s", s->server_id);
             save_file("sendspin.lastserver", last_playback_server, strlen(last_playback_server));
         }
-        int had_player = s->player_active;
-        if (js_section(j, "active_roles", sec, sizeof sec)) {                                   /* sticky when omitted */
+        int had_player = s->player_active, had_source, had_source_playback;
+        pthread_mutex_lock(&s->source_lock); had_source = s->source_active; had_source_playback = s->source_playback; pthread_mutex_unlock(&s->source_lock);
+        int roles_present = js_section(j, "active_roles", sec, sizeof sec);
+        int source_role = roles_present && strstr(sec, "source@v1") != NULL;
+        if (roles_present) {                                   /* sticky when omitted */
             int on = strstr(sec, "player@v1") != NULL;
             if (on && !s->player_active) { s->activated_at = raw_us(); s->state_sent = 0; atomic_store(&server_known, 1); }
             if (!on && s->player_active) { stream_set(0); q_flush(); }
@@ -1200,6 +1478,31 @@ static void on_json(struct session *s, char *j, long long t_recv)
             if ((scr || board.displayd) && s->meta_role && !meta) meta_gone(s);
             s->controller_active = ctl; s->meta_role = meta; s->art_role = art;
         }
+        int source_now = had_source;
+        if (roles_present) source_now = source_role;
+        source_now = source_now && s->spec && sendspin_source(-1) && s->psk_cat == PSK_LONGTERM;
+        int source_playback_now = activities_present ? playback : had_source_playback;
+        pthread_mutex_lock(&s->source_lock);
+        s->source_active = source_now;
+        s->source_playback = source_now && source_playback_now;
+        if (!source_now) {
+            s->source_signal = 0; s->source_rate = 0;
+        }
+        if (!source_now || (had_source_playback && !s->source_playback)) {
+            if (s->source_pending || s->source_open) s->source_stop = 1;
+        }
+        if (had_source != source_now || had_source_playback != s->source_playback) {
+            s->source_count = 0; s->source_timeline = 0; s->source_state_dirty = 1;
+            pthread_cond_signal(&s->source_cond);
+        }
+        pthread_mutex_unlock(&s->source_lock);
+        int source_ready_now = source_now && s->admitted;
+        int was_source_ready = atomic_exchange(&source_ready, source_ready_now);
+        if (first || had_source != source_now || was_source_ready != source_ready_now)
+            fprintf(stderr, "sendspin: source role active=%d ready=%d playback=%d paired=%d\n", source_now,
+                    source_ready_now, source_playback_now, s->psk_cat == PSK_LONGTERM);
+        if (had_player != s->player_active || had_source != source_now) { s->state_sent = 0; s->available_sent = 0; }
+        if (was_source_ready != source_ready_now) { a2dp_sendspin_ready_changed(); core_settings_changed(); }
         /* and again after each re-handshake: 1.0 keeps the role through pairing, the new key is what changed */
         if (s->player_active && (!had_player || first)) {
             LOGT(LOG_MUSIC, "sendspin: player role active (%s)\n", s->psk_cat == PSK_LONGTERM ? "paired" : "unpaired");
@@ -1233,20 +1536,52 @@ static void on_json(struct session *s, char *j, long long t_recv)
     } else if (!strcmp(type, "pair/abort")) {
         js_str(j, "reason", str, sizeof str); log_private("sendspin: pairing aborted by the server: %s", str); s->pairing = 0;
     } else if (!strcmp(type, "server/unpair")) {
-        if (s->psk_cat == PSK_LONGTERM) { fprintf(stderr, "sendspin: unpaired by the server\n"); record_drop(s->server_id); goodbye(s, "unpaired"); }
+        if (s->psk_cat == PSK_LONGTERM) {
+            fprintf(stderr, "sendspin: unpaired by the server\n"); record_drop(s->server_id);
+            if (s->admitted && atomic_exchange(&source_ready, 0)) { a2dp_sendspin_ready_changed(); core_settings_changed(); }
+            goodbye(s, "unpaired");
+        }
     } else if (!s->admitted) {
         /* everything below belongs to the admitted connection */
     } else if (!strcmp(type, "server/command")) {
-        if (!s->player_active) return;
-        if (mc_command(s, j)) { send_state(s); return; }
-        if (!js_section(j, "player", sec, sizeof sec) || !js_str(sec, "command", str, sizeof str)) return;
-        if (!strcmp(str, "volume") && js_i64(sec, "volume", &a)) { pthread_mutex_lock(&core_lock); core_set_volume((int)a); pthread_mutex_unlock(&core_lock); }
-        else if (!strcmp(str, "mute") && js_i64(sec, "mute", &a)) atomic_store(&player_muted, a != 0);
-        else if (!strcmp(str, s->spec ? "set_output_delay" : "set_static_delay") && js_i64(sec, s->spec ? "output_delay_ms" : "static_delay_ms", &a) &&
-                 (s->spec || (a >= 0 && a <= 5000)) && (!s->spec || keeps_offered(s))) {   /* 1.0: clamped, not refused */
-            atomic_store(&static_delay_ms, a < 0 ? 0 : a > 5000 ? 5000 : (int)a); save_delay(); atomic_store(&snap_next, 1);
+        int state_changed = 0;
+        if (js_section(j, "source", sec, sizeof sec) && js_str(sec, "command", str, sizeof str)) {
+            if (!strcmp(str, "start")) {
+                pthread_mutex_lock(&s->source_lock);
+                if (s->source_active && s->source_playback) {
+                    s->source_decline = 0;
+                    s->source_open = 0; s->source_pending = 1;
+                    s->source_head = s->source_count = s->source_timeline = 0;
+                } else {
+                    fprintf(stderr, "sendspin: source start declined (source role inactive)\n");
+                    s->source_decline = 1;
+                }
+                pthread_cond_signal(&s->source_cond);
+                pthread_mutex_unlock(&s->source_lock);
+            } else if (!strcmp(str, "stop")) {
+                pthread_mutex_lock(&s->source_lock);
+                if (s->source_open || s->source_pending) {
+                    s->source_pending = 0; s->source_stop = 1; pthread_cond_signal(&s->source_cond);
+                }
+                pthread_mutex_unlock(&s->source_lock);
+            } else if (!strcmp(str, "set_name") && s->source_active && s->psk_cat == PSK_LONGTERM) {
+                source_name_set(sec);
+                state_changed = 1;
+            }
         }
-        send_state(s);
+        if (s->player_active) {
+            if (mc_command(s, j)) state_changed = 1;
+            else if (js_section(j, "player", sec, sizeof sec) && js_str(sec, "command", str, sizeof str)) {
+                if (!strcmp(str, "volume") && js_i64(sec, "volume", &a)) { pthread_mutex_lock(&core_lock); core_set_volume((int)a); pthread_mutex_unlock(&core_lock); }
+                else if (!strcmp(str, "mute") && js_i64(sec, "mute", &a)) atomic_store(&player_muted, a != 0);
+                else if (!strcmp(str, s->spec ? "set_output_delay" : "set_static_delay") && js_i64(sec, s->spec ? "output_delay_ms" : "static_delay_ms", &a) &&
+                         (s->spec || (a >= 0 && a <= 5000)) && (!s->spec || keeps_offered(s))) {   /* 1.0: clamped, not refused */
+                    atomic_store(&static_delay_ms, a < 0 ? 0 : a > 5000 ? 5000 : (int)a); save_delay(); atomic_store(&snap_next, 1);
+                }
+                state_changed = 1;
+            }
+        }
+        if (state_changed) send_state(s);
     } else if (!strcmp(type, "server/state")) {
         if (js_section(j, "controller", sec, sizeof sec)) {
             js_section(sec, "supported_commands", s->ctl_commands, sizeof s->ctl_commands);
@@ -1352,6 +1687,13 @@ static int rehandshake(struct session *s, const char *j)
     char data[512], out_b64[128]; struct noise_cs tx, rx; uint8_t prev[32];
     if (!js_str(j, "data", data, sizeof data)) return -1;
     memcpy(prev, s->hs_hash, 32);
+    int was_source = s->admitted ? atomic_exchange(&source_ready, 0) : 0;
+    pthread_mutex_lock(&s->source_lock);
+    s->source_active = s->source_playback = s->source_signal = 0; s->source_rate = 0;
+    if (s->source_pending || s->source_open) s->source_stop = 1;
+    pthread_cond_signal(&s->source_cond);
+    pthread_mutex_unlock(&s->source_lock);
+    if (was_source) { a2dp_sendspin_ready_changed(); core_settings_changed(); }
     s->activated = 0; set_quiet(s, 1);                  /* nothing else is sent until the next server/activate */
     if (noise_respond(s, prev, 32, data, 0, out_b64, &tx, &rx)) return -1;
     if (send_json_forced(s, &tx, "{\"type\":\"noise/handshake\",\"payload\":{\"data\":\"%s\"}}", out_b64)) return -1;  /* still under the old keys */
@@ -1411,8 +1753,16 @@ static void *serve(void *arg)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof stv);
     pthread_mutex_init(&s->send_lock, NULL); pthread_mutex_init(&s->art_lock, NULL); pthread_mutex_init(&s->meta_lock, NULL);
-    if (ws_accept(&s->ws, fd, path, sizeof path)) { close(fd); free(s); free(plain); return NULL; }
-    if (handshake(s)) { fprintf(stderr, "sendspin: handshake failed\n"); ws_close(&s->ws); free(s); free(plain); return NULL; }
+    pthread_mutex_init(&s->source_lock, NULL); pthread_cond_init(&s->source_cond, NULL);
+    atomic_init(&s->source_state_dirty, 0);
+    if (ws_accept(&s->ws, fd, path, sizeof path)) {
+        close(fd); pthread_cond_destroy(&s->source_cond); pthread_mutex_destroy(&s->source_lock);
+        pthread_mutex_destroy(&s->send_lock); pthread_mutex_destroy(&s->art_lock); pthread_mutex_destroy(&s->meta_lock); free(s); free(plain); return NULL;
+    }
+    if (handshake(s)) {
+        fprintf(stderr, "sendspin: handshake failed\n"); ws_close(&s->ws); pthread_cond_destroy(&s->source_cond); pthread_mutex_destroy(&s->source_lock);
+        pthread_mutex_destroy(&s->send_lock); pthread_mutex_destroy(&s->art_lock); pthread_mutex_destroy(&s->meta_lock); free(s); free(plain); return NULL;
+    }
     LOGT(LOG_MUSIC, "sendspin: encrypted session up (%s, %s)\n", s->psk_cat == PSK_LONGTERM ? "paired" : s->psk_cat == PSK_PAIRING ? "pairing key" : "sentinel key",
             s->spec ? "spec 1.0" : "aiosendspin 9 dialect");
     pthread_create(&tt, NULL, time_thread, s);
@@ -1432,15 +1782,18 @@ static void *serve(void *arg)
         }
     }
     s->closing = 1;
+    pthread_mutex_lock(&s->source_lock); pthread_cond_broadcast(&s->source_cond); pthread_mutex_unlock(&s->source_lock);
     pthread_join(tt, NULL);
+    if (s->source_worker) pthread_join(s->source_tid, NULL);
     pthread_mutex_lock(&adm_lock);
     int was = admitted == s;
-    if (was) { admitted = NULL; stream_set(0); q_flush(); }
+    if (was) { admitted = NULL; atomic_store(&source_ready, 0); stream_set(0); q_flush(); }
     for (int i = 0; i < 16; i++) if (live[i] == s) live[i] = NULL;
     pthread_mutex_unlock(&adm_lock);
-    if (was) screen_music_gone();
+    if (was) { a2dp_sendspin_ready_changed(); core_settings_changed(); screen_music_gone(); }
     ws_close(&s->ws); pthread_mutex_destroy(&s->send_lock); pthread_mutex_destroy(&s->art_lock); pthread_mutex_destroy(&s->meta_lock);
     LOGT(LOG_MUSIC, "sendspin: session closed\n");
+    pthread_cond_destroy(&s->source_cond); pthread_mutex_destroy(&s->source_lock);
     free(plain); free(s->frag); free(s->art_in); free(s->due); free(s->meta_due); free(s);
     return NULL;
 }
@@ -1574,6 +1927,14 @@ static void load_identity(void)
     r = load_file("sendspin.lastserver", last_playback_server, sizeof last_playback_server - 1); last_playback_server[r > 0 ? r : 0] = 0;
     if (r > 0) atomic_store(&server_known, 1);
     r = load_file("sendspin.unpaired", buf, sizeof buf - 1); atomic_store(&unpaired_ok, r > 0 && buf[0] == '1');
+    r = load_file("sendspin.source", buf, sizeof buf - 1);
+    if (r > 0) atomic_store(&source_enabled, buf[0] == '1');
+    else {
+        r = load_file("bt_sendspin", buf, sizeof buf - 1);   /* keep the setting from earlier Bluetooth-source builds */
+        atomic_store(&source_enabled, r > 0 && buf[0] == '1');
+        if (r > 0) save_file("sendspin.source", atomic_load(&source_enabled) ? "1" : "0", 1);
+    }
+    r = load_file("sendspin.source_name", source_name, sizeof source_name - 1); source_name[r > 0 ? r : 0] = 0;
     r = load_file("sendspin.delay", buf, sizeof buf - 1); buf[r > 0 ? r : 0] = 0;
     if (r > 0 && atoi(buf) >= 0 && atoi(buf) <= 5000) atomic_store(&static_delay_ms, atoi(buf));
     mc_load();
@@ -1622,6 +1983,24 @@ int sendspin_unpaired(int set)
  * first; the second has nothing more for it */
 static int music_button(int resume) { return resume ? 0 : sendspin_button(); }
 static const struct music_source source = { "sendspin", sendspin_pause, sendspin_stop, music_button, sendspin_skip, sendspin_volume_changed, NULL };
+
+int sendspin_source(int set)
+{
+    if (set < 0) return atomic_load(&source_enabled);
+    set = set != 0;
+    if (atomic_exchange(&source_enabled, set) == set) return set;
+    save_file("sendspin.source", set ? "1" : "0", 1);
+    fprintf(stderr, "sendspin: Bluetooth source %s\n", set ? "enabled" : "disabled");
+    atomic_store(&source_ready, 0);
+    a2dp_sendspin_ready_changed();
+    pthread_mutex_lock(&adm_lock);
+    for (int i = 0; i < 16; i++) {
+        struct session *s = live[i];
+        if (s && !s->closing) { s->closing = 1; shutdown(s->ws.fd, SHUT_RDWR); }
+    }
+    pthread_mutex_unlock(&adm_lock);
+    return set;
+}
 
 int sendspin_start(int p)
 {

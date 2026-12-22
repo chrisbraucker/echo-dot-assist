@@ -48,6 +48,7 @@
 #include "duck.h"
 #include "hci.h"
 #include "settings.h"
+#include "sendspin.h"
 #include "web.h"
 #include "a2dp_codec.h"
 #include "resample.h"
@@ -669,9 +670,13 @@ static atomic_int gap_max, gaps_long, dry_count;       /* per log interval: long
 
 static atomic_int yielded;                              /* another source took over and the device cannot be paused */
 static atomic_llong button_paused_at;                   /* the action button paused the device (AVRCP) */
+static atomic_int bt_sendspin_route;
+static pthread_mutex_t music_claim_lock = PTHREAD_MUTEX_INITIALIZER;
+static int music_claimed;
 
 static void ring_push(const int16_t *pcm, unsigned frames, unsigned ch, unsigned rate)
 {
+    if (atomic_load(&bt_sendspin_route)) { sendspin_source_pcm(pcm, frames, ch, rate); return; }
     pthread_mutex_lock(&r_lock);
     if (rate != r_rate) { r_rate = rate; r_count = 0; }
     for (unsigned i = 0; i < frames; i++) {
@@ -705,7 +710,7 @@ static void *player(void *arg)
         prime = (size_t)rr * (PREBUF_MS + MIXER_US / 1000) / 1000;
         if (!rr || (!primed && have < prime) || !have) {
             pthread_mutex_unlock(&r_lock);
-            if (primed && !have) { primed = 0; if (atomic_load(&streaming)) { atomic_fetch_add(&dry_count, 1); fprintf(stderr, "a2dp: buffer ran dry\n"); } }
+            if (primed && !have) { primed = 0; if (atomic_load(&streaming) && !atomic_load(&bt_sendspin_route)) { atomic_fetch_add(&dry_count, 1); fprintf(stderr, "a2dp: buffer ran dry\n"); } }
             if (open && !atomic_load(&streaming) && (quiet ? ms() - quiet > 3000 : (quiet = ms(), 0))) {
                 bt_close(); open = 0; LOGT(LOG_MUSIC, "a2dp: output closed\n");
             }
@@ -729,6 +734,11 @@ static void *player(void *arg)
         r_head = (r_head + n) % RING_FRAMES; r_count -= n;
         long dropped = r_dropped; r_dropped = 0;
         pthread_mutex_unlock(&r_lock);
+        if (atomic_load(&bt_sendspin_route)) {
+            if (open) { bt_close(); open = 0; }
+            primed = 0;
+            continue;
+        }
         if (dropped) fprintf(stderr, "a2dp: buffer full, %ld frames dropped\n", dropped);
         size_t out = rs_run(&rs, in, n, ratio, buf);       /* about chunk: n / ratio, give or take the frames held back */
 
@@ -741,6 +751,11 @@ static void *player(void *arg)
         while (bt_queued_us() > MIXER_US) usleep(5000);
         for (size_t i = 0; i < 2 * out; i++) { int v = buf[i] < 0 ? -buf[i] : buf[i]; if (v > peak) peak = v; }
         musiclight_feed(buf, out, 2, rr, bt_queued_us());          /* the ring's music effects (ringlive.c), as heard */
+        if (atomic_load(&bt_sendspin_route)) {
+            if (open) { bt_close(); open = 0; }
+            primed = 0;
+            continue;
+        }
         if (out && bt_write(buf, out * 4) < 0) fprintf(stderr, "a2dp: mixer write failed\n");   /* 0: a frame or two held back */
         if (ms() - stat > 60000 && atomic_load(&streaming)) {     /* peak: whether the source sends more than silence */
             stat = ms();
@@ -772,11 +787,29 @@ static struct { struct link *l; int state, media, rseid, delay, label, sep; unsi
 static const struct a2dp_codec *sep_codec(int seid) { return seid >= 1 && seid <= nseps ? &a2dp_codecs[seps[seid - 1]] : NULL; }
 
 static int music_src = -1;              /* our number in the core's table of music sources (a2dp_music_join) */
+
+static void music_claim(void)
+{
+    pthread_mutex_lock(&music_claim_lock);
+    int route = sendspin_source(-1) && sendspin_source_ready();
+    int was = atomic_exchange(&bt_sendspin_route, route), claim = atomic_load(&streaming) && !route;
+    if (was != route) {
+        fprintf(stderr, "a2dp: Bluetooth route %s (setting=%d source_ready=%d)\n",
+                route ? "Sendspin" : "local", sendspin_source(-1), sendspin_source_ready());
+        pthread_mutex_lock(&r_lock); r_head = r_count = 0; pthread_mutex_unlock(&r_lock);
+    }
+    if (music_claimed != claim) { music_claimed = claim; core_music(music_src, claim); }
+    pthread_mutex_unlock(&music_claim_lock);
+    sendspin_source_signal(atomic_load(&streaming) && atomic_load(&bt_sendspin_route));
+}
+
+void a2dp_sendspin_ready_changed(void) { music_claim(); }
+
 static void set_streaming(int on)
 {
     if (atomic_exchange(&streaming, on) == on) return;
     LOGT(LOG_MUSIC, "a2dp: %s\n", on ? "streaming" : "stream stopped");
-    core_music(music_src, on);
+    music_claim();
     if (!on) displayd_render("⏸", 2);
     if (on && av.l && av.l->avctp) avrcp_metadata_start(av.l);
 }
@@ -2393,6 +2426,7 @@ void a2dp_speaker_volume(int percent) { if (atomic_exchange(&out_volume, percent
 
 int a2dp_button(int resume)
 {
+    if (atomic_load(&bt_sendspin_route)) return 0;
     if (!atomic_load(&avrcp_links)) return 0;
     long long t = atomic_load(&button_paused_at);
     int paused = t && ms() - t < 30 * 60 * 1000LL;          /* by the button, and the device has not started since */
@@ -2410,6 +2444,7 @@ int a2dp_button(int resume)
 /* the action button pressed twice (+1) or three times (-1): the streaming device skips; 1 = sent */
 int a2dp_skip(int dir)
 {
+    if (atomic_load(&bt_sendspin_route)) return 0;
     if (!atomic_load(&avrcp_links) || !atomic_load(&streaming) || atomic_load(&yielded)) return 0;
     atomic_store(&key_req, dir > 0 ? KEY_FORWARD : KEY_BACKWARD); hci_poke();
     return 1;
@@ -2417,6 +2452,7 @@ int a2dp_skip(int dir)
 
 void a2dp_pause(void)
 {
+    if (atomic_load(&bt_sendspin_route)) return;
     if (!atomic_load(&streaming)) return;
     atomic_store(&button_paused_at, 0);
     if (atomic_load(&avrcp_links)) { atomic_store(&key_req, KEY_PAUSE); hci_poke(); return; }
@@ -2427,6 +2463,7 @@ void a2dp_pause(void)
  * device starts again */
 int a2dp_stop(void)
 {
+    if (atomic_load(&bt_sendspin_route)) return 0;
     if (!atomic_load(&streaming) || atomic_load(&yielded)) return 0;
     if (atomic_load(&avrcp_links)) { atomic_store(&button_paused_at, ms()); atomic_store(&key_req, KEY_PAUSE); hci_poke(); }
     else atomic_store(&yielded, 1);
@@ -2468,6 +2505,7 @@ void a2dp_start(void (*changed)(void))
     started = 1;
     pthread_mutex_lock(&core_lock); atomic_store(&echo_volume, core_volume()); pthread_mutex_unlock(&core_lock);
     keys_load();
+    a2dp_sendspin_ready_changed();
     { const char *e = getenv("HASSMIC_RECONNECT_SCALE"); if (e && atoll(e) > 0) src_scale = atoll(e); }
     sources_load();
     speaker_load();
