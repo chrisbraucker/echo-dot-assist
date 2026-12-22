@@ -239,7 +239,7 @@ static int colour_actual(void)
 
 /* ---------------------------------------------------------------- the table */
 
-enum id { WAKE_ENGINE, SPEECH_LANG, WAKE_ADAPT, WAKE_CLIPS, MIC_LEVEL, DENOISE, WAKE_SOUND, SOUND_TOUCH, SOUND_MICS_OFF, SOUND_MICS_ON, SOUND_VOLUME, SOUND_BT_ON, SOUND_BT_OFF, WAKE_SOUND_REMOVAL, MUTE, DND, TIMER_RING, TIMER_SOUND, TIMER_STOP_ANY, TIMER_STOP_OTHERS, STOP_ENDS, STOP_CHECK, ANSWER_VOICE, MULTI_PRESS, WAKE_IN_REQ, END_REQ, BT_ANNOUNCE, BT_LANG, LED_AUTO, LED_LEVEL, RING_ROT, BAND, MUSIC_PAGE, SCR_AUTO, SCR_LEVEL, SCR_ADJUST, SCR_COLOUR, SCREEN_TEXT, SCREEN_HOLD, SCREEN_TIMERS, SCR_SLEEP, SCR_CLOCK, SCR_MOTION_KEEP, SCR_MOTION_WAKE, DISPLAY_ON, DISPLAY_ADAPTIVE, DISPLAY_LEVEL, DISPLAY_TEXT_TIMEOUT, DISPLAY_CLOCK_24H, ARB, ARB_RING, ARB_MODE, ARB_AUTO, ARB_WINDOW, ARB_OFFSET, SOUND, WHISPER, WAKE_EVENTS, PLUGINS, COMMUNITY, REQUEST_TEXT, RING_LIVE, WIFI_MOTION,
+enum id { WAKE_ENGINE, SPEECH_LANG, WAKE_ADAPT, WAKE_CLIPS, MIC_LEVEL, DENOISE, WAKE_SOUND, SOUND_TOUCH, SOUND_MICS_OFF, SOUND_MICS_ON, SOUND_VOLUME, SOUND_BT_ON, SOUND_BT_OFF, WAKE_SOUND_REMOVAL, MUTE, DND, TIMER_RING, TIMER_SOUND, TIMER_STOP_ANY, TIMER_STOP_OTHERS, STOP_ENDS, STOP_CHECK, ANSWER_VOICE, MULTI_PRESS, WAKE_IN_REQ, END_REQ, BT_ANNOUNCE, BT_LANG, LED_AUTO, LED_LEVEL, RING_ROT, BAND, MUSIC_PAGE, SCR_AUTO, SCR_LEVEL, SCR_ADJUST, SCR_COLOUR, SCREEN_TEXT, SCREEN_HOLD, SCREEN_TIMERS, SCR_SLEEP, SCR_CLOCK, SCR_MOTION_KEEP, SCR_MOTION_WAKE, DISPLAY_ON, DISPLAY_ADAPTIVE, DISPLAY_LEVEL, DISPLAY_TEXT_TIMEOUT, DISPLAY_CLOCK_24H, DISPLAY_EQUALIZER, ARB, ARB_RING, ARB_MODE, ARB_AUTO, ARB_WINDOW, ARB_OFFSET, SOUND, WHISPER, WAKE_EVENTS, PLUGINS, COMMUNITY, REQUEST_TEXT, RING_LIVE, WIFI_MOTION,
           WIFI_SENS, ULTRASOUND_MOTION, ULTRASOUND_RANGE, ULTRASOUND_SENS, WIFI_SIGNAL, AMBIENT_TEMP, AUDIO_JACK, LIGHT_SENSOR, BT_PROXY, BT_AUDIO, BT_RECONNECT, BT_SPEAKER, BT_OUT_DELAY, BT_OUT_AWAKE, BT_OUT_STAY, DROPIN, DROPIN_ANSWER, BT_CALLS, UPDATES, HTTPS_VERIFY, NTP_ON, WIFI_ROAM, KIOSK_NET, KIOSK_MIC, KIOSK_CAM, KIOSK_DLNA, RADIO, THREAD_ROLE, ZIGBEE_ROLE, THREAD_NAT64, THREAD_PD, THREAD_CSL, RADIO_PROGRAM, SS_UNPAIRED, EQ_BASS, EQ_MID, EQ_TREBLE, SPK_GAIN, DUCK, DUCK_OTHERS, VOLUME, VOL_SPLIT,
           ASSIST_LINK, ASSIST_LEVEL, ASSIST_OFFSET, SOUNDS_LINK, SOUNDS_LEVEL, SOUNDS_OFFSET, TIMER_LINK, TIMER_LEVEL, TIMER_OFFSET,
           CALL_LINK, CALL_LEVEL, CALL_OFFSET,
@@ -336,6 +336,7 @@ static const struct setting table[NSET] = {
     [DISPLAY_LEVEL] = { "display_brightness", "Display brightness", "Lights", "%", S_INT, 1, 100, 1, 0 },
     [DISPLAY_TEXT_TIMEOUT] = { "display_text_timeout", "Display text stays for", "Lights", "s", S_INT, 0, 300, 1, 0 },
     [DISPLAY_CLOCK_24H] = { "display_clock_24h", "24-hour clock", "Lights", NULL, S_BOOL, 0, 1, 1, 0 },
+    [DISPLAY_EQUALIZER] = { "display_equalizer", "Equalizer on the matrix", "Music", NULL, S_BOOL, 0, 1, 1, 0 },
     [ARB]         = { "arbitration", "Wake word arbitration with other Echos", "Features", NULL, S_BOOL, 0, 1, 1, 1 },
     [ARB_RING]    = { "arbitration_ring", "Show the ring while choosing an Echo", "Features", NULL, S_BOOL, 0, 1, 1, 0 },
     /* arb.c keeps them in memory, state/config on disk: lockdown.sh admits Kiosk Satellite's port by it */
@@ -507,7 +508,7 @@ static int present(enum id i)
     case RADIO: case THREAD_ROLE: case ZIGBEE_ROLE: case THREAD_NAT64: case THREAD_PD: case THREAD_CSL: case RADIO_PROGRAM: return radio_present();
     case WIFI_ROAM: { const char *e = getenv("HASSMIC_WIFI_ROAMING"); return e ? *e == '1' : WIFI_ROAMING; }     /* tests */
     case SCR_AUTO: case SCR_LEVEL: case SCR_ADJUST: return board.backlight || getenv("HASSMIC_FAKE_BACKLIGHT");   /* tests */
-    case DISPLAY_ON: case DISPLAY_ADAPTIVE: case DISPLAY_LEVEL: case DISPLAY_TEXT_TIMEOUT: case DISPLAY_CLOCK_24H: return displayd_present();
+    case DISPLAY_ON: case DISPLAY_ADAPTIVE: case DISPLAY_LEVEL: case DISPLAY_TEXT_TIMEOUT: case DISPLAY_CLOCK_24H: case DISPLAY_EQUALIZER: return displayd_present();
     case SCR_COLOUR: return colour_actual() >= 0;
     case SCREEN_TEXT: return screen_words_on(-1) >= 0;
     case SCREEN_HOLD: return screen_words_hold(-1) >= 0;
@@ -688,6 +689,7 @@ int settings_get(const struct setting *s)
     case DISPLAY_LEVEL: return displayd_brightness(-1, 2);
     case DISPLAY_TEXT_TIMEOUT: return display_text_timeout;
     case DISPLAY_CLOCK_24H: return display_clock_24h;
+    case DISPLAY_EQUALIZER: return displayd_audio_analyzer(-1) > 0;
     case SCR_COLOUR: { int v = colour_actual(); return v >= 0 ? v : adaptive_colour; }
     case SCREEN_TEXT: return screen_words_on(-1);
     case SCREEN_HOLD: return screen_words_hold(-1);
@@ -966,7 +968,7 @@ static int peek_in(const char *rel, const char *name, const struct setting *s, c
 void settings_load(void)
 {
     static int loaded; char p[300], line[160]; FILE *f; int led_auto = 1, led_level = -1;
-    int saved_display_on = -1, saved_display_adaptive = -1, saved_display_brightness = -1;
+    int saved_display_on = -1, saved_display_adaptive = -1, saved_display_brightness = -1, saved_display_equalizer = -1;
     if (loaded) return;
     loaded = 1;
     displayd_start();
@@ -995,6 +997,7 @@ void settings_load(void)
             else if (i == DISPLAY_ON) saved_display_on = x;
             else if (i == DISPLAY_ADAPTIVE) saved_display_adaptive = x;
             else if (i == DISPLAY_LEVEL) saved_display_brightness = x;
+            else if (i == DISPLAY_EQUALIZER) saved_display_equalizer = x;
             else if (i != BAND) put(i, x);
         }
     }
@@ -1005,6 +1008,7 @@ void settings_load(void)
     if (displayd_present()) {
         if (saved_display_brightness >= 1) displayd_brightness(saved_display_brightness, 2);
         if (saved_display_adaptive >= 0) displayd_adaptive(saved_display_adaptive);
+        if (saved_display_equalizer >= 0) displayd_audio_analyzer(saved_display_equalizer);
         displayd_time_format(display_clock_24h);
         displayd_on(saved_display_on >= 0 ? saved_display_on : 1);
     }
@@ -1108,7 +1112,8 @@ int settings_set(const char *name, const char *value, char *err, size_t errsz)
     if ((s - table == DISPLAY_ON && displayd_on(v) < 0) ||
         (s - table == DISPLAY_ADAPTIVE && displayd_adaptive(v) < 0) ||
         (s - table == DISPLAY_LEVEL && displayd_brightness(v, brightness_cause) < 0) ||
-        (s - table == DISPLAY_CLOCK_24H && displayd_time_format(v) < 0)) {
+        (s - table == DISPLAY_CLOCK_24H && displayd_time_format(v) < 0) ||
+        (s - table == DISPLAY_EQUALIZER && displayd_audio_analyzer(v) < 0)) {
         snprintf(err, errsz, "%s: DisplayD did not accept the request", name); return -1;
     }
     put((enum id)(s - table), v);

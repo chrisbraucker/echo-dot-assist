@@ -799,9 +799,9 @@ The operator has confirmed display control and text rendering from the persisten
 The new editable Home Assistant text entity has host-side protocol coverage and still needs an on-device Home Assistant check.
 Event return success means local AIPC queue acceptance, not independent confirmation that DisplayD received or rendered the request.
 
-Hassmic settings expose `display_on`, `display_adaptive_brightness`, `display_brightness`, `display_text_timeout`, and `display_clock_24h` on the Lights page.
+Hassmic settings expose `display_on`, `display_adaptive_brightness`, `display_brightness`, `display_text_timeout`, and `display_clock_24h` on the Lights page, plus `display_equalizer` on the Music page.
 The 24-hour clock toggle defaults to 12-hour mode, persists in Hassmic settings, and publishes `TimeFormatChanged("24_HOURS")` or `TimeFormatChanged("12_HOURS")`; Hassmic applies the selected value at startup and when the display is enabled.
-ESPHome exposes a `matrix_display_text` text entity for direct Home Assistant entry and retains the `matrix_display_text(text)` action for automations.
+ESPHome exposes a `matrix_display_equalizer` configuration switch and a `matrix_display_text` text entity for direct Home Assistant entry, and retains the `matrix_display_text(text)` action for automations.
 The signed web endpoint is `POST /api/display/text` with JSON `{"text":"…"}`; all three paths use the configurable `display_text_timeout` setting.
 Text is UTF-8 validated and limited to 255 bytes, and timeouts are limited to 0–300 seconds.
 A timeout of 0 omits APLT's `idleTimeout`, so DisplayD calculates the duration from the mapped text width; explicit timeouts use `idleTimeout` in milliseconds.
@@ -812,6 +812,20 @@ Unicode code points are accepted as input, but the stock matrix font has a finit
 The display power control is a cached desired state because the adapter does not yet subscribe to an authoritative current-state property.
 The registered `displayd` host test covers settings, signed web requests, UTF-8 validation, and ESPHome entity/service framing with a fake native adapter.
 The standalone on-device helper validates the production adapter's native AIPC initialization, brightness getters/setters, UTF-8 rejection, and APLT queue path, but it does not exercise Home Assistant's text entity or service against the physical device.
+
+### Stock audio analyzer
+
+The `display_equalizer` setting enables DisplayD's existing audio analyzer without replacing DisplayD or writing the matrix frame devices.
+It is available in the Web UI under Music and as the ESPHome configuration switch `matrix_display_equalizer`.
+Hassmic sends DisplayD `ENTER_THE_DISCO` followed by the `SpotifyStateChanged` AIPC event, whose payload carries `PLAYING` or `STOPPED`.
+The event name is significant because DisplayD routes `SpotifyStateChanged` to its audio analyzer; `AudioPlayerStateChanged` is logged but does not activate that manager on this firmware.
+When enabled and supported playback is active, Hassmic copies 48 kHz stereo signed 16-bit PCM into the stock `gadgets-pcm` shared-memory buffer, which AudioAnalyzerLib consumes.
+Sendspin provides this format, and Bluetooth is shown only when its decoded stream is 48 kHz; unsupported Bluetooth rates leave the stock clock and title content available instead of opening a static analyzer session.
+Sendspin group pause/stop, stream end, Bluetooth A2DP suspend, and source teardown send `STOPPED` so DisplayD can leave the analyzer session instead of freezing its last frame.
+Resume sends a fresh `ENTER_THE_DISCO` and `PLAYING` event to re-enter the session.
+The clock and other higher-priority DisplayD content retain their stock arbitration behavior.
+Observed on the 8349 diagnostic device: after the setting was enabled during Sendspin playback, the analyzer session became active and the AW21036 frame channels changed across consecutive samples.
+That runtime observation confirms rendering on this device and firmware build; it does not establish support for other DisplayD firmware versions or PCM formats other than 48 kHz stereo.
 
 ### Hassmic volume feedback
 

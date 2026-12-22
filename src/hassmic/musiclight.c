@@ -23,6 +23,9 @@
  * tools/ringmusic.py makes a track with its drums written down, tools/ringviz shows what this finds in it.
  */
 #include "musiclight.h"
+#if defined(__ANDROID__) && defined(HASSMIC_DISPLAYD)
+#include "displayd_native.h"
+#endif
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -266,6 +269,10 @@ void musiclight_clock(long long (*fn)(void)) { pthread_mutex_lock(&lock); clockf
 
 void musiclight_feed(const int16_t *pcm, size_t frames, int ch, unsigned rate, long long delay_us)
 {
+#if defined(__ANDROID__) && defined(HASSMIC_DISPLAYD)
+    /* shortcut: only 48 kHz stereo feeds the stock analyzer; resample other rates when they need support. */
+    if (pcm && ch == 2 && rate == 48000) displayd_native_audio_feed(pcm, frames);
+#endif
     if (!atomic_load(&wanted) || !pcm || ch < 1 || rate < 8000) return;
     pthread_mutex_lock(&lock);
     long long base = mono_ms() + (delay_us > 0 ? delay_us / 1000 : 0);

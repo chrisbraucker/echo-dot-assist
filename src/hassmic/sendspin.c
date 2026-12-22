@@ -1191,6 +1191,7 @@ static void on_json(struct session *s, char *j, long long t_recv)
             if (!ctl) {
                 s->ctl_commands[0] = 0;                                      /* its server/state goes with it */
                 pthread_mutex_lock(&s->meta_lock); s->group_playing = 0; pthread_mutex_unlock(&s->meta_lock);
+                if (board.displayd) displayd_audio_analyzer_playing(0);
             }
             int scr = screen_present();
             if (scr) {                                                       /* and what the screen showed of it */
@@ -1274,12 +1275,20 @@ static void on_json(struct session *s, char *j, long long t_recv)
         LOGT(LOG_MUSIC, "sendspin: stream start (%s)\n", str);
         if (!atomic_load(&stream_on)) q_flush();
         stream_set(1);
+        pthread_mutex_lock(&s->meta_lock);
+        int playing = s->group_playing;
+        pthread_mutex_unlock(&s->meta_lock);
+        if (board.displayd) displayd_audio_analyzer_playing(playing);
         send_json(s, "{\"type\":\"client/time\",\"payload\":{\"client_transmitted\":%lld}}", raw_us());
     } else if (!strcmp(type, "stream/clear")) {
         if (!js_section(j, "roles", sec, sizeof sec) || strstr(sec, "player")) q_flush();
     } else if (!strcmp(type, "stream/end")) {
         int all = !js_section(j, "roles", sec, sizeof sec);
-        if (all || strstr(sec, "player")) { stream_set(0); q_flush(); LOGT(LOG_MUSIC, "sendspin: stream end\n"); }
+        if (all || strstr(sec, "player")) {
+            stream_set(0); q_flush();
+            if (board.displayd) displayd_audio_analyzer_playing(0);
+            LOGT(LOG_MUSIC, "sendspin: stream end\n");
+        }
         if (s->spec && s->admitted && screen_present() && (all || strstr(sec, "artwork"))) art_gone(s);   /* 1.0: its images with it (9.1.1 ends every track) */
     } else if (!strcmp(type, "group/update")) {
         if (js_str(j, "playback_state", str, sizeof str)) {
@@ -1298,6 +1307,7 @@ static void on_json(struct session *s, char *j, long long t_recv)
                 }
             }
             pthread_mutex_unlock(&s->meta_lock);
+            if (board.displayd) displayd_audio_analyzer_playing(playing && atomic_load(&stream_on));
             if (show_pause) displayd_render("⏸", 2);
             if (render) displayd_media_title(artist, title);
         }
