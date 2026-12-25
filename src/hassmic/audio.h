@@ -74,6 +74,7 @@ int  audio_a2dp_route(int on, uint64_t addr, const char *name);
 int  audio_a2dp_lost(uint64_t addr);
 void audio_a2dp_reset(void);
 int  audio_a2dp_aipc(void);
+int  audio_adaptive_volume_set(int enabled);
 
 /* Drop In (dropin.c): the mixer's "Voip" stream.  Opening one puts Amazon's front end into its call mode (libasp "VoIP
  * mode 1": the canceller tuned for calls, noise dependent volume), which takes 10 dB more of the far end out of micAsr

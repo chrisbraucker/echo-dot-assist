@@ -62,6 +62,7 @@ static const char *const speech_langs[] = { "auto", "de", "en", "fr", "es", "ja"
 #define SPEECH_LANGS ((int)(sizeof speech_langs / sizeof *speech_langs))
 static _Atomic int speech_lang;                         /* read without the lock: the aligner's and the screen's threads */
 static int wake_adapt = 1;
+static int adaptive_volume_control, adaptive_volume_applied = -1;
 
 const struct bt_lang bt_langs[] = {
     { "en", "English", "Connected to %s", "Disconnected from %s", "Connected to a Bluetooth device", "Disconnected from a Bluetooth device" },
@@ -244,7 +245,7 @@ enum id { WAKE_ENGINE, SPEECH_LANG, WAKE_ADAPT, WAKE_CLIPS, MIC_LEVEL, DENOISE, 
           ASSIST_LINK, ASSIST_LEVEL, ASSIST_OFFSET, SOUNDS_LINK, SOUNDS_LEVEL, SOUNDS_OFFSET, TIMER_LINK, TIMER_LEVEL, TIMER_OFFSET,
           CALL_LINK, CALL_LEVEL, CALL_OFFSET,
           VOL_EVEN, BT_NOTE_NAME,
-          LOG_WORDS, LOG_REQ, LOG_ARB, LOG_MUS, LOG_BT, LOG_NET, LOG_PLUG, LOG_LIGHT, NSET };
+          LOG_WORDS, LOG_REQ, LOG_ARB, LOG_MUS, LOG_BT, LOG_NET, LOG_PLUG, LOG_LIGHT, ADAPTIVE_VOLUME_CONTROL, NSET };
 
 /* Features ("Features" group, feature = 1): Home Assistant lists their entities only while they are on (proto_esphome.c
  * listed()); everything else here is on the settings page only, except what Home Assistant always shows (wake sound,
@@ -480,11 +481,15 @@ static const struct setting table[NSET] = {
     [LOG_NET]     = { "log_network", "Network and links in detail", "Log", NULL, S_BOOL, 0, 1, 0, 0 },
     [LOG_PLUG]    = { "log_plugins", "Plugins in detail", "Log", NULL, S_BOOL, 0, 1, 0, 0 },
     [LOG_LIGHT]   = { "log_lights", "Lights, screen and sensors in detail", "Log", NULL, S_BOOL, 0, 1, 0, 0 },
+    [ADAPTIVE_VOLUME_CONTROL] = { "adaptive_volume_control", "Adaptive volume control", "Sound", NULL, S_BOOL, 0, 1, 1, 0 },
 };
 
 static int present(enum id i)
 {
     switch (i) {
+#if defined(NATIVE_AUDIO_LIPC)
+    case ADAPTIVE_VOLUME_CONTROL: return 1;
+#endif
     case BT_ANNOUNCE: case BT_LANG: case BT_PROXY: case BT_AUDIO: case BT_RECONNECT: case BT_SPEAKER: case BT_OUT_DELAY: case BT_OUT_AWAKE: case BT_OUT_STAY: return ble_present();
     case WHISPER: return core_whisper_model();
     case SOUND: return sound_model() != SOUND_NONE;               /* the firmware has one on every model so far */
@@ -598,6 +603,7 @@ int settings_get(const struct setting *s)
     case WAKE_ENGINE: return core_wake_engine(-1);
     case SPEECH_LANG: return speech_lang;
     case WAKE_ADAPT: return wake_adapt;
+    case ADAPTIVE_VOLUME_CONTROL: return adaptive_volume_control;
     case WAKE_CLIPS: return wakeclip_enable(-1);
     case MIC_LEVEL: return mic_level;
     case DENOISE: return core_mic_denoise(-1);
@@ -714,6 +720,7 @@ static void put(enum id i, int v)
     case WAKE_ENGINE: core_wake_engine(v); break;
     case SPEECH_LANG: speech_lang = v; screen_language_changed(); break;
     case WAKE_ADAPT: wake_adapt = v; break;
+    case ADAPTIVE_VOLUME_CONTROL: adaptive_volume_control = v; break;
     case WAKE_CLIPS: wakeclip_enable(v); break;
     case MIC_LEVEL: mic_level = v; core_mic_level(v); break;
     case DENOISE: core_mic_denoise(v); break;
@@ -886,7 +893,14 @@ static int switches(int i) { return i == VOL_SPLIT || i == ASSIST_LINK || i == S
 static int rank(int i) { return i == PLUGINS ? 0 : switches(i) ? 1 : 2; }
 
 /* What state/config holds: the settings no other module keeps */
-static int ours(enum id i) { return i != ARB && i != SS_UNPAIRED && i != BT_SENDSPIN && i != EQ_BASS && i != EQ_MID && i != EQ_TREBLE && i != BT_OUT_DELAY && i != VOLUME; }
+static int ours(enum id i)
+{
+    if (i == ARB || i == SS_UNPAIRED || i == BT_SENDSPIN || i == EQ_BASS || i == EQ_MID || i == EQ_TREBLE || i == BT_OUT_DELAY || i == VOLUME) return 0;
+#if !defined(NATIVE_AUDIO_LIPC)
+    if (i == ADAPTIVE_VOLUME_CONTROL) return 0;
+#endif
+    return 1;
+}
 
 static int peek_in(const char *rel, const char *name, const struct setting *s, char *out, size_t cap);
 void settings_save(void) { settings_write(); }
@@ -972,7 +986,7 @@ static int peek_in(const char *rel, const char *name, const struct setting *s, c
 void settings_load(void)
 {
     static int loaded; char p[300], line[160]; FILE *f; int led_auto = 1, led_level = -1;
-    int saved_display_on = -1, saved_display_adaptive = -1, saved_display_brightness = -1, saved_display_equalizer = -1;
+    int saved_display_on = -1, saved_display_adaptive = -1, saved_display_brightness = -1, saved_display_equalizer = -1, saved_adaptive_volume = -1;
     if (loaded) return;
     loaded = 1;
     displayd_start();
@@ -1002,11 +1016,16 @@ void settings_load(void)
             else if (i == DISPLAY_ADAPTIVE) saved_display_adaptive = x;
             else if (i == DISPLAY_LEVEL) saved_display_brightness = x;
             else if (i == DISPLAY_EQUALIZER) saved_display_equalizer = x;
+            else if (i == ADAPTIVE_VOLUME_CONTROL) { saved_adaptive_volume = x; put(i, x); }
             else if (i != BAND) put(i, x);
         }
     }
     fclose(f);
     loading = 0;
+    if (saved_adaptive_volume >= 0) {
+        if (audio_adaptive_volume_set(saved_adaptive_volume)) fprintf(stderr, "settings: adaptive volume request failed at startup\n");
+        else adaptive_volume_applied = saved_adaptive_volume;
+    }
     if (!led_auto) { if (led_level >= 0) core_led_brightness(led_level); else core_led_auto(0); }
     core_mic_level(mic_level);
     if (displayd_present()) {
@@ -1119,6 +1138,10 @@ int settings_set(const char *name, const char *value, char *err, size_t errsz)
         (s - table == DISPLAY_CLOCK_24H && displayd_time_format(v) < 0) ||
         (s - table == DISPLAY_EQUALIZER && displayd_audio_analyzer(v) < 0)) {
         snprintf(err, errsz, "%s: DisplayD did not accept the request", name); return -1;
+    }
+    if (s - table == ADAPTIVE_VOLUME_CONTROL && adaptive_volume_applied != v) {
+        if (audio_adaptive_volume_set(v)) { snprintf(err, errsz, "%s: LASP did not accept the request", name); return -1; }
+        adaptive_volume_applied = v;
     }
     put((enum id)(s - table), v);
     if (s - table == WAKE_ENGINE && settings_get(s) != v) { snprintf(err, errsz, "%s: %s", name, core_wake_refused()); return -1; }

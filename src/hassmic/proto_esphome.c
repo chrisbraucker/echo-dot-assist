@@ -185,7 +185,7 @@ enum { KEY_NOISE = 2, KEY_MIC_LEVEL, KEY_MULT, KEY_MUTE, KEY_WAKE_SOUND, KEY_SEN
        KEY_ULTRASOUND_MOTION, KEY_ULTRASOUND_RANGE, KEY_ULTRASOUND_SENS,
        KEY_WIFI_SIGNAL, KEY_AMBIENT_TEMP, KEY_AUDIO_JACK,
        KEY_DISPLAY_ON, KEY_DISPLAY_ADAPTIVE, KEY_DISPLAY_LEVEL, KEY_DISPLAY_TEXT_TIMEOUT, KEY_DISPLAY_RENDER_TEXT, KEY_DISPLAY_CLOCK_24H, KEY_DISPLAY_EQUALIZER,
-       KEY_PRIVACY_ENGAGE, KEY_SS_SOURCE };
+       KEY_PRIVACY_ENGAGE, KEY_SS_SOURCE, KEY_ADAPTIVE_VOLUME };
 enum { MP_KEY = 1, MP_IDLE = 1, MP_PLAYING = 2, MP_PAUSED = 3, MP_CMD_PLAY = 0, MP_CMD_PAUSE = 1, MP_CMD_STOP = 2, MP_CMD_MUTE = 3, MP_CMD_UNMUTE = 4 };
 /* A music plugin is listed (plugin.h plugin_has_music, docs/plugins.md 4.7): the media player offers pause and play
  * besides, for what the plugin plays; without one the features stay what they were */
@@ -592,6 +592,7 @@ static void send_setting(int key)       /* lock held */
     case KEY_BT_PAIRING: if (ble_present()) { pb_uint(&b, 2, a2dp_pairing()); send_state(SWITCH_STATE, &b); } break;
     case KEY_BT_ANNOUNCE: if (ble_present()) { pb_uint(&b, 2, core_bt_announce(-1)); send_state(SWITCH_STATE, &b); } break;
     case KEY_DND:   pb_uint(&b, 2, core_dnd(-1)); send_state(SWITCH_STATE, &b); break;
+    case KEY_ADAPTIVE_VOLUME: pb_uint(&b, 2, settings_on("adaptive_volume_control")); send_state(SWITCH_STATE, &b); break;
     case KEY_DENOISE: pb_str(&b, 2, denoise_names[core_mic_denoise(-1)]); send_state(SELECT_STATE, &b); break;
     case KEY_BT_LANG: if (ble_present()) { pb_str(&b, 2, settings_bt_lang()->name); send_state(SELECT_STATE, &b); } break;
     case KEY_EQ_BASS: case KEY_EQ_MID: case KEY_EQ_TREBLE: pb_float(&b, 2, core_eq(key - KEY_EQ_BASS)); send_state(NUMBER_STATE, &b); break;
@@ -928,6 +929,7 @@ static int listed(int key)
     case KEY_SCR_AUTO: case KEY_SCR_LEVEL: case KEY_SCR_ADJUST: return settings_find("screen_brightness_auto") != NULL;
     case KEY_DISPLAY_ON: case KEY_DISPLAY_ADAPTIVE: case KEY_DISPLAY_LEVEL: case KEY_DISPLAY_TEXT_TIMEOUT: case KEY_DISPLAY_RENDER_TEXT: case KEY_DISPLAY_CLOCK_24H: case KEY_DISPLAY_EQUALIZER:
         return settings_find("display_on") != NULL;
+    case KEY_ADAPTIVE_VOLUME: return settings_find("adaptive_volume_control") != NULL;
     case KEY_PRIVACY_ENGAGE: return board.privacy_enable != NULL;
     case KEY_LUX: return have_light && settings_on("light_sensor");
     case KEY_LIGHT: return ring_custom() || ringlive_enabled();             /* the palette's, or drawn live */
@@ -1044,6 +1046,8 @@ static void send_setting_entities(void)
     { PB(b, 128); pb_str(&b, 1, "mute"); pb_fixed32(&b, 2, KEY_MUTE); pb_str(&b, 3, "Mute"); pb_str(&b, 5, "mdi:microphone-off"); send_msg(LIST_SWITCH, &b); }
     { PB(b, 128); pb_str(&b, 1, "do_not_disturb"); pb_fixed32(&b, 2, KEY_DND); pb_str(&b, 3, "Do not disturb"); pb_str(&b, 5, "mdi:minus-circle");
       send_msg(LIST_SWITCH, &b); }
+    if (listed(KEY_ADAPTIVE_VOLUME)) { PB(b, 128); pb_str(&b, 1, "adaptive_volume_control"); pb_fixed32(&b, 2, KEY_ADAPTIVE_VOLUME);
+      pb_str(&b, 3, "Adaptive volume control"); pb_str(&b, 5, "mdi:volume-high"); pb_uint(&b, 8, 1); send_msg(LIST_SWITCH, &b); }
     if (listed(KEY_SENDSPIN_TOKEN)) { PB(b, 192); pb_str(&b, 1, "sendspin_pairing_token"); pb_fixed32(&b, 2, KEY_SENDSPIN_TOKEN); pb_str(&b, 3, "Sendspin pairing token");
       pb_str(&b, 5, "mdi:key-link"); pb_uint(&b, 6, 1); pb_uint(&b, 7, 2); send_msg(LIST_TEXT_SENSOR, &b); }
     if (listed(KEY_SS_SOURCE)) { PB(b, 160); pb_str(&b, 1, "bluetooth_sendspin"); pb_fixed32(&b, 2, KEY_SS_SOURCE);
@@ -1285,6 +1289,10 @@ static void on_setting(unsigned type, const unsigned char *p, const unsigned cha
     else if (type == SELECT_COMMAND && key == KEY_WAKE_SOUND) { for (int i = 0; i < 3; i++) if (!strcmp(opt, wake_sound_names[i])) core_wake_sound(i); }
     else if (type == SWITCH_COMMAND && key == KEY_BT_ANNOUNCE) core_bt_announce(on);
     else if (type == SWITCH_COMMAND && key == KEY_DND) core_dnd(on);
+    else if (type == SWITCH_COMMAND && key == KEY_ADAPTIVE_VOLUME && listed(key)) {
+        char e[120]; if (settings_set("adaptive_volume_control", on ? "on" : "off", e, sizeof e)) fprintf(stderr, "adaptive volume: %s\n", e);
+        return;
+    }
     else if (type == SWITCH_COMMAND && key == KEY_BT_PAIRING) { a2dp_pair(on); return; }     /* its state follows through bt_changed */
     else if (type == SWITCH_COMMAND && key == KEY_BT_OUT_SEARCH && ble_present()) { a2dp_out_search(on); return; }   /* a2dp.c keeps them */
     else if (type == SWITCH_COMMAND && key == KEY_BT_OUT && ble_present()) { a2dp_out_enable(on); send_setting(key); return; }
@@ -2317,6 +2325,7 @@ static void on_va_set_config(const unsigned char *p, const unsigned char *end)
 static void send_all_settings(void)
 {
     send_setting(KEY_MIC_LEVEL); send_setting(KEY_DENOISE); send_setting(KEY_MUTE); send_setting(KEY_WAKE_SOUND); send_setting(KEY_BT_PAIRING); send_setting(KEY_BT_ANNOUNCE); send_setting(KEY_DND); send_setting(KEY_SOUND_DETECTION);
+    send_setting(KEY_ADAPTIVE_VOLUME);
         send_setting(KEY_BT_LANG);
         for (int k = KEY_EQ_BASS; k <= KEY_EQ_TREBLE; k++) send_setting(k);
         for (int k = KEY_ARB_JOIN; k <= KEY_ARB_PEERS; k++) send_setting(k);

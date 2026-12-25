@@ -242,6 +242,7 @@ const HELP = {
   display_text_timeout: { ha: true, help: 'How long text sent from this page or Home Assistant stays on the matrix. Choose 1–300 seconds, or 0 to let DisplayD calculate a duration from the text width.' },
   display_clock_24h: { ha: true, help: 'Shows the native clock in 24-hour format instead of 12-hour format.' },
   display_equalizer: { help: 'Shows DisplayD’s stock audio analyzer only while supported 48 kHz stereo playback is active. Sendspin uses this format; Bluetooth appears when its decoded stream is 48 kHz. The native clock returns when playback pauses or stops, while timer, alert, and text sessions follow DisplayD’s priority order.' },
+  adaptive_volume_control: { ha: true, help: 'Sends LASP’s stock adaptive volume request. The requested on/off value is saved on this Echo and applied when Hassmic starts.' },
   mic_level: { help: 'How loud your voice reaches speech-to-text. The Echo adjusts its gain to hold speech at this level. Raise it if quiet commands get misheard or cut off; lower it if loud speech comes out distorted. Default −26 dBFS.' },
   noise_reduction: { help: 'Takes steady background noise (fans, traffic, the dishwasher) out of what speech-to-text hears, by up to 6, 9 or 12 dB. The wake word always gets the untouched sound. Try it if commands fail in a noisy room.' },
   wake_sound: { ha: true, help: 'A tone when the Echo starts listening. Automatic plays it only when you pause after the wake word: go straight on and there is no tone, so none of its echo reaches speech-to-text; wait, and it comes about a second after the word while the Echo listens on. Speak very quietly and it may play over you, but nothing is cut off. The action button and follow-up questions keep their tone. Off keeps the sound you chose: on again, yours or Alexa\'s plays as before.' },
@@ -500,6 +501,7 @@ const HELP = {
 // The one line under a setting's name, what it is for: enough to find it by.  HELP's words are the ⓘ's.  A page is read
 // by scanning, and rows of two and three lines of explanation can't be scanned
 const SUB = {
+  adaptive_volume_control: 'Requests the stock adaptive volume control',
   mic_level: 'How loud your voice reaches speech-to-text',
   noise_reduction: 'Takes steady background noise out of requests',
   wake_sound: 'A tone when the Echo starts listening, or only after a pause',

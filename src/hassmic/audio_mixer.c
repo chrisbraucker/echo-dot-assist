@@ -523,6 +523,17 @@ int audio_volume_event_pending(void)
 }
 #endif
 
+int audio_adaptive_volume_set(int enabled)
+{
+#if defined(NATIVE_AUDIO_LIPC)
+    int bypass = !enabled;
+    return lipc_int_call("com.doppler.lasp", "LASP_CMD_SET_NDVC_BYPASS", 1, &bypass);
+#else
+    (void)enabled;
+    return -1;
+#endif
+}
+
 int vol_read(enum vol which, int fallback)
 {
     char out[1024], *line, *save; int v = fallback, x;
